@@ -44,49 +44,33 @@ function Compass({ heading, bearing }: Pick<HudState, "heading" | "bearing">) {
   );
 }
 
-function Reticle({ hud, hit }: { hud: HudState; hit?: Feedback["hit"] }) {
-  const gap = Math.round(hud.spreadPx);
+function Reticle({ hud }: { hud: HudState }) {
+  // Military simulator: NO arcade crosshair and NO arcade hitmarker!
+  // Aim strictly through real 1P87 collimator, pistol iron sights, or PGO-7V scope.
+  if (hud.adsScope !== "pgo") return null;
   return (
-    <>
-      {hud.adsScope === "pgo" && (
-        <div className="pgo-scope" aria-hidden="true">
-          <svg viewBox="0 0 600 600" className="pgo-svg">
-            <circle cx="300" cy="300" r="245" fill="none" stroke="rgba(10,12,10,0.95)" strokeWidth="260" />
-            <circle cx="300" cy="300" r="236" fill="none" stroke="#182018" strokeWidth="6" />
-            <line x1="80" y1="300" x2="275" y2="300" stroke="#121412" strokeWidth="2.2" />
-            <line x1="325" y1="300" x2="520" y2="300" stroke="#121412" strokeWidth="2.2" />
-            <line x1="300" y1="325" x2="300" y2="480" stroke="#121412" strokeWidth="2.2" />
-            {/* PGO-7V illuminated range chevrons */}
-            <path d="M292 308 L300 298 L308 308" fill="none" stroke="#ff5e3a" strokeWidth="2.4" />
-            <path d="M293 336 L300 328 L307 336" fill="none" stroke="#121412" strokeWidth="2" />
-            <path d="M293 368 L300 360 L307 368" fill="none" stroke="#121412" strokeWidth="2" />
-            <path d="M293 402 L300 394 L307 402" fill="none" stroke="#121412" strokeWidth="2" />
-            <text x="316" y="304" fill="#ff5e3a" fontSize="14" fontWeight="700">2</text>
-            <text x="316" y="336" fill="#121412" fontSize="13">3</text>
-            <text x="316" y="368" fill="#121412" fontSize="13">4</text>
-            <text x="316" y="402" fill="#121412" fontSize="13">5</text>
-            {/* Stadia curve */}
-            <path d="M120 390 Q175 340 230 330" fill="none" stroke="#121412" strokeWidth="1.8" />
-            <line x1="120" y1="398" x2="230" y2="398" stroke="#121412" strokeWidth="1.8" />
-            <text x="122" y="416" fill="#121412" fontSize="11">2.7м</text>
-          </svg>
-        </div>
-      )}
-      {!hud.ads && (
-        <div className="reticle" aria-hidden="true">
-          <i style={{ transform: `translate(-50%, -${gap + 8}px)` }} className="v" />
-          <i style={{ transform: `translate(-50%, ${gap}px)` }} className="v" />
-          <i style={{ transform: `translate(-${gap + 8}px, -50%)` }} className="h" />
-          <i style={{ transform: `translate(${gap}px, -50%)` }} className="h" />
-          <b className="dot" />
-        </div>
-      )}
-      {hit && (
-        <div key={hit.at} className={`hitmarker ${hit.kind === "kill" || hit.kind === "head" ? "lethal" : ""}`} aria-hidden="true">
-          <i className="a" /><i className="b" /><i className="c" /><i className="d" />
-        </div>
-      )}
-    </>
+    <div className="pgo-scope" aria-hidden="true">
+      <svg viewBox="0 0 600 600" className="pgo-svg">
+        <circle cx="300" cy="300" r="245" fill="none" stroke="rgba(10,12,10,0.95)" strokeWidth="260" />
+        <circle cx="300" cy="300" r="236" fill="none" stroke="#182018" strokeWidth="6" />
+        <line x1="80" y1="300" x2="275" y2="300" stroke="#121412" strokeWidth="2.2" />
+        <line x1="325" y1="300" x2="520" y2="300" stroke="#121412" strokeWidth="2.2" />
+        <line x1="300" y1="325" x2="300" y2="480" stroke="#121412" strokeWidth="2.2" />
+        {/* PGO-7V illuminated range chevrons */}
+        <path d="M292 308 L300 298 L308 308" fill="none" stroke="#ff5e3a" strokeWidth="2.4" />
+        <path d="M293 336 L300 328 L307 336" fill="none" stroke="#121412" strokeWidth="2" />
+        <path d="M293 368 L300 360 L307 368" fill="none" stroke="#121412" strokeWidth="2" />
+        <path d="M293 402 L300 394 L307 402" fill="none" stroke="#121412" strokeWidth="2" />
+        <text x="316" y="304" fill="#ff5e3a" fontSize="14" fontWeight="700">2</text>
+        <text x="316" y="336" fill="#121412" fontSize="13">3</text>
+        <text x="316" y="368" fill="#121412" fontSize="13">4</text>
+        <text x="316" y="402" fill="#121412" fontSize="13">5</text>
+        {/* Stadia curve */}
+        <path d="M120 390 Q175 340 230 330" fill="none" stroke="#121412" strokeWidth="1.8" />
+        <line x1="120" y1="398" x2="230" y2="398" stroke="#121412" strokeWidth="1.8" />
+        <text x="122" y="416" fill="#121412" fontSize="11">2.7м</text>
+      </svg>
+    </div>
   );
 }
 
@@ -172,6 +156,7 @@ function Debrief({ result, onExit, onRestart }: ScreenProps & { result: MissionR
         <div><Target size={17} />Уничтожено техники <b>{result.vehiclesDestroyed}</b></div>
         <div><Crosshair size={17} />Точность стрельбы <b>{accuracy}% ({result.hits}/{result.shots})</b></div>
         <div><Users size={17} />В строю <b>{result.squadAlive} / {result.squadTotal}</b></div>
+        {result.friendlyKills > 0 && <div style={{ color: "#ff7e66" }}><AlertTriangle size={17} />Огонь по своим <b>{result.friendlyKills}</b></div>}
       </div>
       <Commands ariaLabel="Итоги операции" enabled entries={[
         { label: "Повторить операцию", icon: RotateCcw, run: onRestart },
@@ -248,7 +233,7 @@ export function Hud(props: Props) {
         {hud.suppression > 0.08 && (
           <div className="suppression-vignette" style={{ opacity: Math.min(0.75, hud.suppression * 0.85) }} />
         )}
-        {hud.visible && <Reticle hud={hud} hit={fx.hit} />}
+        {hud.visible && <Reticle hud={hud} />}
         {hud.visible && <Readout hud={hud} expanded={!!fx.newTask} />}
         {!hud.locked && <div className="grab">Щёлкните, чтобы взять управление</div>}
         {fx.hurt && <div key={fx.hurt} className="damage" />}

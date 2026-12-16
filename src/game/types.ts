@@ -171,6 +171,7 @@ export interface MissionResult {
   time: number;
   kills: number;
   headshots: number;
+  friendlyKills: number;
   vehiclesDestroyed: number;
   shots: number;
   hits: number;

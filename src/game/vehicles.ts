@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
+import { cloneGltfScene, type LoadedModels } from "./assets3d";
 import { box, contact, segment } from "./forms";
 import { cloneTex, getTextures } from "./textures";
 
@@ -89,7 +90,11 @@ function undercarriage(g: THREE.Group, wide: boolean) {
   }
 }
 
-export function buildBmp(paintColor = 0x6f7b5d): THREE.Group {
+export function buildBmp(paintColor = 0x6f7b5d, models?: LoadedModels): THREE.Group {
+  if (models?.humvee) {
+    const built = buildGlbHumvee(models, paintColor);
+    if (built) return built;
+  }
   const g = new THREE.Group();
   undercarriage(g, false);
   const paint = matte(paintColor, 0.55, 0.35, true);
@@ -142,7 +147,11 @@ export function buildBmp(paintColor = 0x6f7b5d): THREE.Group {
   return g;
 }
 
-export function buildTank(paintColor = 0x5c664a): THREE.Group {
+export function buildTank(paintColor = 0x5c664a, models?: LoadedModels): THREE.Group {
+  if (models?.tank) {
+    const built = buildGlbTank(models, paintColor);
+    if (built) return built;
+  }
   const g = new THREE.Group();
   undercarriage(g, true);
   const paint = matte(paintColor, 0.55, 0.4, true);
@@ -250,21 +259,27 @@ export function buildTruck(paintColor = 0x626f55): THREE.Group {
 }
 
 /** Build a blackened destroyed armor hulk (for forest road ambush & battlefield ruins) */
-export function buildWreck(kind: "tank" | "bmp" | "truck", blownTurret = true): THREE.Group {
-  const g = kind === "tank" ? buildTank(0x282624) : kind === "bmp" ? buildBmp(0x2c2926) : buildTruck(0x2f2b27);
-  const soot = new THREE.MeshStandardMaterial({ color: 0x1a1817, roughness: 0.96, metalness: 0.15 });
-  const rust = new THREE.MeshStandardMaterial({ color: 0x4b2e1e, roughness: 0.92, metalness: 0.25 });
+const WRECK_SOOT = new THREE.MeshStandardMaterial({ color: 0x1b1917, roughness: 0.96, metalness: 0.14 });
+const WRECK_RUST = new THREE.MeshStandardMaterial({ color: 0x4c2f1d, roughness: 0.92, metalness: 0.24 });
+
+export function buildWreck(kind: "tank" | "bmp" | "truck", blownTurret = true, models?: LoadedModels): THREE.Group {
+  const g =
+    kind === "tank"
+      ? buildTank(0x282624, models)
+      : kind === "bmp"
+        ? buildBmp(0x2c2926, models)
+        : buildTruck(0x2f2b27);
   let idx = 0;
   g.traverse((o) => {
     if (o instanceof THREE.Mesh && o.castShadow) {
-      o.material = idx++ % 3 === 0 ? rust : soot;
+      o.material = idx++ % 3 === 0 ? WRECK_RUST : WRECK_SOOT;
     }
   });
   if (blownTurret) {
     const t = g.getObjectByName("turret");
     if (t) {
       t.position.set(2.4, 0.35, 3.8);
-      t.rotation.set(0.45, 1.2, 2.75); // flipped upside down beside hull!
+      t.rotation.set(0.45, 1.2, 2.75);
     }
   }
   return g;
@@ -289,11 +304,125 @@ export interface CombatVehicle {
   fireCooldown: number;
   recoil: number;
   smokeTimer: number;
-  // Detached turret cook-off flight
   poppedTurret?: { obj: THREE.Object3D; vel: THREE.Vector3; ang: THREE.Vector3; landed: boolean };
   flashSprite?: THREE.Sprite;
   flashT: number;
   radius: number;
+}
+
+/** Build authentic CC-BY-4.0 main battle tank from public/models/tank.glb (Haider Al_Asady) with rotating turret + cannon */
+function buildGlbTank(models: LoadedModels, tint: number): THREE.Group | null {
+  if (!models.tank) return null;
+  const root = new THREE.Group();
+  const src = cloneGltfScene(models.tank);
+  // Binary inspection proved tank.glb world bounds: X[-215..215], Y[-0.3..424], Z[-506..507] (cannon +Z!)
+  const sc = 0.0086; // ~3.7m wide x 8.7m full length
+  const hullGroup = new THREE.Group();
+  const turretPivot = new THREE.Group();
+  turretPivot.name = "turret";
+  turretPivot.position.set(0, 1.55, -0.55); // turret ring center in scaled world meters
+  const barrelPivot = new THREE.Group();
+  barrelPivot.name = "barrel";
+  turretPivot.add(barrelPivot);
+
+  const tintColor = new THREE.Color(tint);
+  const meshes: THREE.Mesh[] = [];
+  src.updateMatrixWorld(true);
+  src.traverse((o) => {
+    if (o instanceof THREE.Mesh) meshes.push(o);
+  });
+
+  for (const m of meshes) {
+    const cloned = m.clone();
+    // Preserve world transform relative to src root, scaled cleanly
+    m.updateWorldMatrix(true, false);
+    cloned.matrixAutoUpdate = true;
+    cloned.applyMatrix4(m.matrixWorld);
+    cloned.position.multiplyScalar(sc);
+    cloned.scale.multiplyScalar(sc);
+    if (cloned.material instanceof THREE.MeshStandardMaterial) {
+      const mat = cloned.material.clone();
+      mat.color.lerp(tintColor, 0.34);
+      mat.roughness = Math.min(0.95, Math.max(0.42, mat.roughness));
+      cloned.material = mat;
+    }
+    const mn = (cloned.material instanceof THREE.Material ? cloned.material.name : "") || m.name;
+    const isCannon = /Cannon/i.test(mn);
+    const isTurret = /Turret|Gear_24/i.test(mn);
+    cloned.castShadow = !/Tracks|Wheels|Glass/i.test(mn);
+    cloned.receiveShadow = true;
+
+    if (isCannon) {
+      // Shift into barrelPivot inside turretPivot so recoil slides along -Z cleanly
+      cloned.position.sub(turretPivot.position);
+      barrelPivot.add(cloned);
+    } else if (isTurret) {
+      cloned.position.sub(turretPivot.position);
+      turretPivot.add(cloned);
+    } else {
+      hullGroup.add(cloned);
+    }
+  }
+
+  // Barrel muzzle tip in turret space (cannon max Z is 507.3 * 0.0086 = 4.36m -> minus turretPivot.z)
+  const muzzle = new THREE.Object3D();
+  muzzle.name = "muzzle";
+  muzzle.position.set(0, 1.73 - turretPivot.position.y, 4.45 - turretPivot.position.z);
+  barrelPivot.add(muzzle);
+
+  root.add(hullGroup);
+  root.add(turretPivot);
+  contact(root, 4.8, 8.8, 0.72);
+  return root;
+}
+
+/** Build authentic CC-BY-4.0 armored tactical Humvee from public/models/humvee.glb (SIpriv) with roof gun turret */
+function buildGlbHumvee(models: LoadedModels, tint: number): THREE.Group | null {
+  if (!models.humvee) return null;
+  const root = new THREE.Group();
+  const src = cloneGltfScene(models.humvee);
+  const tintColor = new THREE.Color(tint);
+  src.traverse((o) => {
+    if (o instanceof THREE.Mesh) {
+      o.castShadow = true;
+      o.receiveShadow = true;
+      if (o.material instanceof THREE.MeshStandardMaterial) {
+        const mat = o.material.clone();
+        mat.color.lerp(tintColor, 0.25);
+        mat.roughness = Math.min(0.92, Math.max(0.42, mat.roughness));
+        o.material = mat;
+      }
+    }
+  });
+  // Exact scale matching M1151 footprint (2.31m wide x 4.93m long)
+  src.scale.set(2.31 / 6.862, 0.385, 4.93 / 12.815);
+  src.rotation.y = Math.PI; // face forward +Z
+  src.updateMatrixWorld(true);
+  const box3 = new THREE.Box3().setFromObject(src);
+  const center = box3.getCenter(new THREE.Vector3());
+  src.position.set(-center.x, -box3.min.y, -center.z);
+  root.add(src);
+
+  // Add roof gunner turret ring + heavy machine gun (.50 cal / Kord silhouette)
+  const turret = new THREE.Group();
+  turret.name = "turret";
+  turret.position.set(0, 2.02, -0.05);
+  const ringMat = matte(tint, 0.65, 0.3, true);
+  const gunMat = matte(0x1f2220, 0.45, 0.72);
+  add(turret, new THREE.CylinderGeometry(0.42, 0.46, 0.16, 12), ringMat, 0, 0.08, 0, 0, 0, 0, false);
+  add(turret, rb(0.66, 0.34, 0.07, 0.02, 1), ringMat, 0, 0.28, 0.38, -0.15, 0, 0, false);
+  const barrel = new THREE.Group();
+  barrel.name = "barrel";
+  add(barrel, rb(0.14, 0.14, 0.56, 0.02, 1), gunMat, 0, 0.34, 0.32, 0, 0, 0, false);
+  add(barrel, new THREE.CylinderGeometry(0.028, 0.036, 1.05, 8), gunMat, 0, 0.34, 0.92, Math.PI / 2, 0, 0, false);
+  const muzzle = new THREE.Object3D();
+  muzzle.name = "muzzle";
+  muzzle.position.set(0, 0.34, 1.48);
+  barrel.add(muzzle);
+  turret.add(barrel);
+  root.add(turret);
+  contact(root, 3.2, 5.8, 0.68);
+  return root;
 }
 
 export function createCombatVehicle(
@@ -301,19 +430,24 @@ export function createCombatVehicle(
   faction: "ru" | "ua",
   waypoints: THREE.Vector3[],
   speed: number,
+  models?: LoadedModels,
 ): CombatVehicle {
   const color =
     faction === "ru"
       ? kind === "tank"
-        ? 0x525d43
-        : 0x5e6b4f
+        ? 0x4b583d
+        : 0x525f43
       : kind === "tank"
-        ? 0x6b6a52
-        : 0x777355;
-  const group = kind === "tank" ? buildTank(color) : kind === "bmp" ? buildBmp(color) : buildTruck(color);
-  // Subtle faction ID stripe/band (white for RU, yellow-amber for UA)
-  const bandMat = new THREE.MeshStandardMaterial({ color: faction === "ru" ? 0xe5e2d0 : 0xdcb43c, roughness: 0.8 });
-  box(group, bandMat, [0, kind === "truck" ? 2.15 : 1.72, kind === "truck" ? 3.44 : 1.9], [0.95, 0.24, 0.16], 0.01);
+        ? 0x6b684b
+        : 0x767050;
+  const group =
+    (kind === "tank" && models ? buildGlbTank(models, color) : null) ||
+    (kind === "bmp" && models ? buildGlbHumvee(models, color) : null) ||
+    (kind === "tank" ? buildTank(color) : kind === "bmp" ? buildBmp(color) : buildTruck(color));
+
+  // Crisp faction ID stripe/tape (white for RU, yellow-amber for UA)
+  const bandMat = new THREE.MeshStandardMaterial({ color: faction === "ru" ? 0xeae6d4 : 0xe2b638, roughness: 0.78 });
+  box(group, bandMat, [0, kind === "truck" ? 2.15 : kind === "bmp" ? 1.55 : 1.32, kind === "truck" ? 3.44 : kind === "bmp" ? 1.8 : 2.9], [0.85, 0.16, 0.14], 0.01);
 
   const turret = group.getObjectByName("turret");
   const barrel = group.getObjectByName("barrel");
@@ -330,7 +464,7 @@ export function createCombatVehicle(
         toneMapped: false,
       }),
     );
-    flashSprite.scale.setScalar(kind === "tank" ? 4.8 : 2.3);
+    flashSprite.scale.setScalar(kind === "tank" ? 5.2 : 2.2);
     flashSprite.visible = false;
     muzzle.add(flashSprite);
   }
@@ -360,6 +494,6 @@ export function createCombatVehicle(
     smokeTimer: 0,
     flashSprite,
     flashT: 0,
-    radius: kind === "tank" ? 3.3 : 2.8,
+    radius: kind === "tank" ? 3.4 : 2.6,
   };
 }

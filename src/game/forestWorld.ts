@@ -5,6 +5,7 @@ import { buildWreck, rb } from "./vehicles";
 import { canvasMap } from "./maps";
 import { box, segment } from "./forms";
 import type { QualityPreset } from "./types";
+import type { LoadedModels } from "./assets3d";
 import type { Collider, World } from "./world";
 
 export const FOREST_POI = {
@@ -131,7 +132,7 @@ function camoNetTex() {
   return t;
 }
 
-export function buildForestWorld(quality: QualityPreset): World {
+export function buildForestWorld(quality: QualityPreset, models?: LoadedModels): World {
   const T = getTextures();
   const root = new THREE.Group();
   const solid = new THREE.Group();
@@ -467,52 +468,217 @@ export function buildForestWorld(quality: QualityPreset): World {
 
   interface SmokePlume { sprites: THREE.Sprite[]; seeds: { o: number; dx: number; dz: number; s: number; ph: number }[]; base: THREE.Vector3; h: number; size: number }
   const smokes: SmokePlume[] = [];
-  const fireGlow: { sprite: THREE.Sprite; light: THREE.PointLight; baseInt: number; ph: number }[] = [];
+  const fireGlow: { sprite: THREE.Sprite; halo: THREE.Sprite; ph: number }[] = [];
 
   for (const w of wrecks) {
     const wy = forestHeightAt(w.x, w.z);
-    const obj = buildWreck(w.kind, w.kind === "tank");
+    const obj = buildWreck(w.kind, w.kind === "tank", models);
     obj.position.set(w.x, wy, w.z);
     obj.rotation.y = w.ry;
     solid.add(obj);
     addAabb(w.x, w.z, 3.8, 7.2, w.ry, wy + 2.8);
 
-    // Smoke column rising from every wreck!
-    const count = w.fire ? 18 : 10;
+    // Smoke column rising from every wreck (shared lightweight sprites!)
+    const count = w.fire ? 12 : 7;
     const arr: THREE.Sprite[] = [];
     const seeds: SmokePlume["seeds"] = [];
     for (let i = 0; i < count; i++) {
       const sp = new THREE.Sprite(
-        new THREE.SpriteMaterial({ map: T.smoke, color: w.fire ? 0x1e1d1c : 0x3b3835, transparent: true, opacity: 0, depthWrite: false, fog: true }),
+        new THREE.SpriteMaterial({ map: T.smoke, color: w.fire ? 0x1a1816 : 0x3b3835, transparent: true, opacity: 0, depthWrite: false, fog: true }),
       );
       sp.renderOrder = 3;
       fx.add(sp);
       arr.push(sp);
       seeds.push({ o: r(), dx: (r() - 0.5) * 3, dz: (r() - 0.5) * 3, s: 0.65 + r() * 0.7, ph: r() * 6.28 });
     }
-    smokes.push({ sprites: arr, seeds, base: new THREE.Vector3(w.x, wy + 1.8, w.z), h: w.fire ? 52 : 28, size: w.fire ? 7.5 : 4.5 });
+    smokes.push({ sprites: arr, seeds, base: new THREE.Vector3(w.x, wy + 1.8, w.z), h: w.fire ? 54 : 28, size: w.fire ? 7.8 : 4.5 });
 
     if (w.fire) {
+      // ZERO PointLight shader recompiles! Warm additive flame core + soft outer amber halo billboard
       const flame = new THREE.Sprite(
-        new THREE.SpriteMaterial({ map: T.flash, color: 0xff8c30, transparent: true, opacity: 0.85, depthWrite: false, blending: THREE.AdditiveBlending, fog: true }),
+        new THREE.SpriteMaterial({ map: T.flash, color: 0xff8c30, transparent: true, opacity: 0.9, depthWrite: false, blending: THREE.AdditiveBlending, fog: true, toneMapped: false }),
       );
-      flame.position.set(w.x, wy + 2.0, w.z);
-      flame.scale.setScalar(4.8);
+      flame.position.set(w.x, wy + 2.1, w.z);
+      flame.scale.setScalar(5.0);
       fx.add(flame);
-      const light = new THREE.PointLight(0xff7728, 22, 42, 2);
-      light.position.set(w.x, wy + 3.2, w.z);
-      fx.add(light);
-      fireGlow.push({ sprite: flame, light, baseInt: 22, ph: r() * 6.28 });
+      const halo = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: T.smoke, color: 0xff6b20, transparent: true, opacity: 0.25, depthWrite: false, blending: THREE.AdditiveBlending, fog: true }),
+      );
+      halo.position.set(w.x, wy + 2.6, w.z);
+      halo.scale.setScalar(16);
+      fx.add(halo);
+      fireGlow.push({ sprite: flame, halo, ph: r() * 6.28 });
     }
   }
 
-  /* ---------------- Commit all instanced sandbags ---------------- */
+  /* ---------------- Commit all instanced sandbags (no costly per-bag shadow pass!) ---------------- */
   const bagInst = new THREE.InstancedMesh(bagGeo, bagMat, bagMats.length);
   bagMats.forEach((m, i) => bagInst.setMatrixAt(i, m));
-  bagInst.castShadow = true;
+  bagInst.castShadow = false;
   bagInst.receiveShadow = true;
   bagInst.frustumCulled = false;
   solid.add(bagInst);
+
+  /* ---------------- Dense Instanced Battlefield Clutter (ONLY 5 draw calls!) ---------------- */
+  {
+    const m4 = new THREE.Matrix4();
+    const dObj = new THREE.Object3D();
+
+    // 1. Shipping containers (real tactical cover at outposts & farmstead!)
+    const contMat = std({ map: cloneTex(T.corrugated, 3, 2), roughness: 0.72, metalness: 0.28 });
+    const contSpots: [number, number, number, number][] = [
+      [-18, -108, 0.08, 0x45523b], [19, -91, -0.14, 0x3b4856],
+      [-34, -84, 1.48, 0x6f4331], [28, 22, -0.5, 0x4a4d46],
+      [-14, 30, 0.15, 0x6f4331], [-42, 4, 1.52, 0x3e4c36],
+      [78, 18, 1.4, 0x47505a], [116, 12, 1.62, 0x5c4734],
+      [94, 48, 0.4, 0x41503b], [64, -22, 0.85, 0x633e2f],
+    ];
+    const contInst = new THREE.InstancedMesh(rb(6.1, 2.6, 2.45, 0.04, 1), contMat, contSpots.length);
+    const colTmp = new THREE.Color();
+    contSpots.forEach(([x, z, ry, hex], i) => {
+      const y = forestHeightAt(x, z);
+      dObj.position.set(x, y + 1.3, z);
+      dObj.rotation.set(0, ry, 0);
+      dObj.scale.set(1, 1, 1);
+      dObj.updateMatrix();
+      contInst.setMatrixAt(i, dObj.matrix);
+      contInst.setColorAt(i, colTmp.setHex(hex));
+      addAabb(x, z, 6.1, 2.45, ry, y + 2.6);
+    });
+    contInst.castShadow = true;
+    contInst.receiveShadow = true;
+    if (contInst.instanceColor) contInst.instanceColor.needsUpdate = true;
+    solid.add(contInst);
+
+    // 2. Concrete Dragon's Teeth & Jersey Barriers lining roads/approaches
+    const teethMat = std({ color: 0xaba496, roughness: 0.94, map: cloneTex(T.concrete, 0.6, 0.6) });
+    const teethPts: [number, number, number][] = [];
+    for (const [bx, bz, ry] of [
+      [-10, -140, 0.2], [4, -140, -0.1], [-14, -76, 0.4], [12, -74, -0.3],
+      [-20, -28, 0.1], [24, -18, 0.25], [38, 0, 1.4], [46, 20, 1.4],
+      [72, 22, 1.5], [72, 30, 1.5], [72, 38, 1.5], [88, -14, 0.4],
+    ] as const) {
+      for (let k = -1; k <= 1; k++) {
+        teethPts.push([bx + Math.cos(ry) * k * 2.1, bz + Math.sin(ry) * k * 2.1, ry + (r() - 0.5) * 0.2]);
+      }
+    }
+    const teethInst = new THREE.InstancedMesh(new THREE.ConeGeometry(0.68, 1.15, 4), teethMat, teethPts.length);
+    teethPts.forEach(([x, z, ry], i) => {
+      const y = forestHeightAt(x, z);
+      dObj.position.set(x, y + 0.52, z);
+      dObj.rotation.set(0, ry + Math.PI / 4, 0);
+      dObj.scale.set(1, 0.92 + r() * 0.16, 1);
+      dObj.updateMatrix();
+      teethInst.setMatrixAt(i, dObj.matrix);
+      addAabb(x, z, 1.1, 1.1, ry, y + 1.05);
+    });
+    teethInst.receiveShadow = true;
+    teethInst.castShadow = true;
+    solid.add(teethInst);
+
+    // 3. Rusted 200L oil drums clustered around trenches, containers & farmsteads
+    const drumMat = std({ color: 0xffffff, roughness: 0.62, metalness: 0.55 });
+    const drumAnchor = [
+      [-18, -101], [20, -96], [-28, -94], [-22, -20], [28, -48], [18, 14],
+      [-24, 18], [52, 8], [86, 26], [104, 24], [108, 42], [-10, -168],
+      [-6, -152], [8, -42], [-14, -15], [76, 14],
+    ];
+    const drumCount = drumAnchor.length * 4;
+    const drumInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.3, 0.3, 0.92, 10), drumMat, drumCount);
+    const drumPalette = [0x6e3a29, 0x3b4938, 0x3a4a5b, 0x4d4339, 0x7c542b];
+    let di = 0;
+    for (const [ax, az] of drumAnchor) {
+      for (let k = 0; k < 4; k++) {
+        const dx = ax + (r() - 0.5) * 7.5;
+        const dz = az + (r() - 0.5) * 7.5;
+        const dy = forestHeightAt(dx, dz);
+        const tipped = k === 3 && r() < 0.45;
+        dObj.position.set(dx, dy + (tipped ? 0.3 : 0.46), dz);
+        dObj.rotation.set(tipped ? Math.PI / 2 : 0, r() * Math.PI * 2, 0);
+        dObj.scale.set(1, 1, 1);
+        dObj.updateMatrix();
+        drumInst.setMatrixAt(di, dObj.matrix);
+        drumInst.setColorAt(di, colTmp.setHex(drumPalette[Math.floor(r() * drumPalette.length)]));
+        di++;
+      }
+    }
+    drumInst.receiveShadow = true;
+    if (drumInst.instanceColor) drumInst.instanceColor.needsUpdate = true;
+    solid.add(drumInst);
+
+    // 4. Wooden ammo crates & supply pallets scattered at every position
+    const ammoInst = new THREE.InstancedMesh(rb(1.1, 0.52, 0.65, 0.04, 1), crateM, drumAnchor.length * 3);
+    let ai = 0;
+    for (const [ax, az] of drumAnchor) {
+      for (let k = 0; k < 3; k++) {
+        const px = ax + (r() - 0.5) * 8.5;
+        const pz = az + (r() - 0.5) * 8.5;
+        const py = forestHeightAt(px, pz);
+        dObj.position.set(px, py + 0.26, pz);
+        dObj.rotation.set(0, r() * Math.PI, 0);
+        dObj.scale.set(0.85 + r() * 0.4, 0.8 + r() * 0.45, 0.85 + r() * 0.35);
+        dObj.updateMatrix();
+        ammoInst.setMatrixAt(ai++, dObj.matrix);
+      }
+    }
+    ammoInst.receiveShadow = true;
+    solid.add(ammoInst);
+
+    // 5. Field granite boulders & concrete rubble chunks around craters & treelines
+    const rockMat = std({ color: 0x6f6c64, roughness: 0.96, metalness: 0.04 });
+    const rockCount = 46;
+    const rockInst = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.7, 0), rockMat, rockCount);
+    for (let i = 0; i < rockCount; i++) {
+      const [cx, cz, cr] = FOREST_CRATERS[i % FOREST_CRATERS.length];
+      const ang = r() * Math.PI * 2;
+      const dist = cr + 0.8 + r() * 8;
+      const rx = cx + Math.cos(ang) * dist;
+      const rz = cz + Math.sin(ang) * dist;
+      const ry = forestHeightAt(rx, rz);
+      const s = 0.5 + r() * 1.15;
+      dObj.position.set(rx, ry + s * 0.22, rz);
+      dObj.rotation.set(r() * 3, r() * 3, r() * 3);
+      dObj.scale.set(s * (0.9 + r() * 0.4), s * (0.45 + r() * 0.35), s * (0.8 + r() * 0.5));
+      dObj.updateMatrix();
+      rockInst.setMatrixAt(i, dObj.matrix);
+    }
+    rockInst.receiveShadow = true;
+    solid.add(rockInst);
+
+    // 6. Rural wooden utility poles & sagging power lines running along the NS dirt road!
+    const poleMat = std({ color: 0x4b3b2c, roughness: 0.94 });
+    const lineMat = new THREE.LineBasicMaterial({ color: 0x1a1c1e, transparent: true, opacity: 0.6 });
+    let prevPoleTop: THREE.Vector3 | null = null;
+    for (let z = -196; z <= 130; z += 36) {
+      const roadCenter = -4 - Math.sin(z * 0.012) * 8;
+      const px = roadCenter + 6.6;
+      const py = forestHeightAt(px, z);
+      const h = 8.4;
+      dObj.position.set(px, py + h / 2, z);
+      dObj.rotation.set((r() - 0.5) * 0.04, 0, (r() - 0.5) * 0.06);
+      dObj.scale.set(1, 1, 1);
+      dObj.updateMatrix();
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, h, 7), poleMat);
+      pole.applyMatrix4(dObj.matrix);
+      fx.add(pole);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.12, 0.14), poleMat);
+      arm.position.set(px, py + h - 0.6, z);
+      fx.add(arm);
+      const top = new THREE.Vector3(px, py + h - 0.6, z);
+      if (prevPoleTop) {
+        for (const off of [-0.9, 0.9]) {
+          const curve = new THREE.QuadraticBezierCurve3(
+            new THREE.Vector3(prevPoleTop.x + off, prevPoleTop.y, prevPoleTop.z),
+            new THREE.Vector3((prevPoleTop.x + top.x) / 2 + off, (prevPoleTop.y + top.y) / 2 - 1.35, (prevPoleTop.z + top.z) / 2),
+            new THREE.Vector3(top.x + off, top.y, top.z),
+          );
+          fx.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(curve.getPoints(8)), lineMat));
+        }
+      }
+      prevPoleTop = top;
+    }
+    void m4;
+  }
 
   /* ---------------- Supply & Medkit Crates ---------------- */
   const crateSpots: [number, number, number][] = [
@@ -701,10 +867,11 @@ export function buildForestWorld(quality: QualityPreset): World {
       }
     }
     for (const f of fireGlow) {
-      const fl = 0.7 + Math.sin(t * 12 + f.ph) * 0.16 + Math.sin(t * 25 + f.ph * 2) * 0.08;
-      f.light.intensity = f.baseInt * fl;
-      f.sprite.scale.setScalar(4.2 * fl);
-      (f.sprite.material as THREE.SpriteMaterial).opacity = 0.58 + fl * 0.32;
+      const fl = 0.72 + Math.sin(t * 12 + f.ph) * 0.16 + Math.sin(t * 25 + f.ph * 2) * 0.08;
+      f.sprite.scale.setScalar(4.4 * fl);
+      (f.sprite.material as THREE.SpriteMaterial).opacity = 0.62 + fl * 0.3;
+      f.halo.scale.setScalar(15 + fl * 4);
+      (f.halo.material as THREE.SpriteMaterial).opacity = 0.2 + fl * 0.1;
     }
   });
 

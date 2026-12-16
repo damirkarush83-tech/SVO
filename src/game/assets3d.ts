@@ -7,6 +7,10 @@ export interface LoadedModels {
   pistol: GLTF | null;
   mi17: GLTF | null;
   jet: GLTF | null;
+  tank: GLTF | null;
+  humvee: GLTF | null;
+  armyman: GLTF | null;
+  hangar: GLTF | null;
 }
 
 const loader = new GLTFLoader();
@@ -28,7 +32,20 @@ export function loadModels3D(): Promise<LoadedModels> {
       safeLoad("./models/deagle.glb"),
       safeLoad("./models/mi17.glb"),
       safeLoad("./models/l159.glb"),
-    ]).then(([ak, pistol, mi17, jet]) => ({ ak, pistol, mi17, jet }));
+      safeLoad("./models/tank.glb"),
+      safeLoad("./models/humvee.glb"),
+      safeLoad("./models/armyman.glb"),
+      safeLoad("./models/hangar.glb"),
+    ]).then(([ak, pistol, mi17, jet, tank, humvee, armyman, hangar]) => ({
+      ak,
+      pistol,
+      mi17,
+      jet,
+      tank,
+      humvee,
+      armyman,
+      hangar,
+    }));
   }
   return cachePromise;
 }

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { cloneGltfScene, type LoadedModels } from "./assets3d";
 import { box, contact, joint, oval, piece, segment, skin, sleeve, type Vec } from "./forms";
 import { cloneTex, getTextures } from "./textures";
 
@@ -33,6 +34,9 @@ export interface Rig {
   hasRpg: boolean;
   seed: number;
   side: Side;
+  isGlb?: boolean;
+  hipRestY?: number;
+  upperRestY?: number;
 }
 
 export interface RagdollState {
@@ -392,7 +396,115 @@ function distantTemplate(side: Side) {
 const templates: Record<string, THREE.Group> = {};
 const silhouettes: Partial<Record<Side, THREE.Group>> = {};
 
-export function buildSoldier(side: Side, seed: number, withRpg = false): Rig {
+function buildGlbSoldier(side: Side, seed: number, withRpg: boolean, models: LoadedModels): Rig | null {
+  if (!models.armyman) return null;
+  const group = new THREE.Group();
+  const close = new THREE.Group();
+  const src = cloneGltfScene(models.armyman);
+  const olive = side === "ru";
+  const tint = new THREE.Color(olive ? 0x8ea078 : 0xc0aa78);
+
+  src.traverse((o) => {
+    if (o instanceof THREE.Mesh) {
+      o.castShadow = false; // huge FPS boost with zero floating thanks to contact decal!
+      o.receiveShadow = true;
+      if (o.material instanceof THREE.MeshStandardMaterial) {
+        const m = o.material.clone();
+        m.color.multiply(tint);
+        m.roughness = 0.85;
+        m.metalness = 0.05;
+        o.material = m;
+      }
+    }
+  });
+  close.add(src);
+  contact(close, 1.15, 1.18, 0.68);
+
+  const find = (name: string) => src.getObjectByName(name) as THREE.Group | undefined;
+  const hips = find("body") ?? new THREE.Group();
+  const spine = find("spine") ?? hips;
+  const upper = find("upper") ?? spine;
+  const head = find("head") ?? new THREE.Group();
+  const lThigh = find("Leftleg") ?? new THREE.Group();
+  const lShin = find("Leftknee") ?? new THREE.Group();
+  const lFoot = find("Leftankle") ?? new THREE.Group();
+  const rThigh = find("Rightleg") ?? new THREE.Group();
+  const rShin = find("Rightknee") ?? new THREE.Group();
+  const rFoot = find("Rightankle") ?? new THREE.Group();
+  const lArm = find("Leftarm") ?? new THREE.Group();
+  const lFore = find("Leftforearm") ?? new THREE.Group();
+  const rArm = find("Rightarm") ?? new THREE.Group();
+  const rFore = find("Rightforearm") ?? new THREE.Group();
+
+  // Attach crisp faction ID tape armbands (white for RU, yellow-amber for UA)
+  const bandMat = new THREE.MeshStandardMaterial({ color: olive ? 0xede8d4 : 0xe4b838, roughness: 0.8 });
+  segment(lArm, bandMat, [0, -0.09, 0], [0, -0.14, 0], 0.068, 0.068, 10);
+  segment(rArm, bandMat, [0, -0.09, 0], [0, -0.14, 0], 0.068, 0.068, 10);
+
+  // Mount authentic AK-74M or RPG-7V rig cleanly at shoulder/chest aiming level (-Z forward!)
+  const arms = joint(upper, [0, 1.36, -0.18], "arms");
+  const gunMat = new THREE.MeshStandardMaterial({ color: 0x24282b, roughness: 0.42, metalness: 0.78 });
+  const edgeMat = new THREE.MeshStandardMaterial({ color: 0x525a5e, roughness: 0.36, metalness: 0.84 });
+  const polyMat = new THREE.MeshStandardMaterial({ color: 0x1d1f21, roughness: 0.78, metalness: 0.12 });
+  const magMat = new THREE.MeshStandardMaterial({ color: 0x4d2a1b, roughness: 0.55 });
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x6f4324, roughness: 0.68 });
+  const copperMat = new THREE.MeshStandardMaterial({ color: 0x8e5d32, roughness: 0.38, metalness: 0.82 });
+  const oliveMat = new THREE.MeshStandardMaterial({ color: 0x565a42, roughness: 0.85 });
+  const wpn = withRpg
+    ? buildCarryRpg(arms, oliveMat, woodMat, gunMat, copperMat)
+    : buildCarryRifle(arms, gunMat, polyMat, magMat, edgeMat);
+
+  const flash = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: getTextures().flash,
+      color: 0xffd084,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    }),
+  );
+  flash.scale.setScalar(withRpg ? 1.15 : 0.64);
+  flash.visible = false;
+  wpn.muzzle.add(flash);
+
+  // Distant low-poly silhouette swaps in cleanly at 42m for silky 60 FPS!
+  const distant = (silhouettes[side] ??= distantTemplate(side)).clone(true);
+  distant.visible = false;
+  group.add(close, distant);
+
+  const build = 1 + Math.sin(seed * 3.73) * 0.055;
+  group.scale.set(build, 0.985 + Math.sin(seed * 1.3) * 0.032, build);
+
+  return {
+    group,
+    close,
+    distant,
+    hips,
+    upper,
+    arms,
+    head,
+    left: { thigh: lThigh, lower: lShin, foot: lFoot },
+    right: { thigh: rThigh, lower: rShin, foot: rFoot },
+    leftArm: { upper: lArm, fore: lFore },
+    rightArm: { upper: rArm, fore: rFore },
+    carried: wpn.carried,
+    muzzle: wpn.muzzle,
+    flash,
+    hasRpg: withRpg,
+    seed,
+    side,
+    isGlb: true,
+    hipRestY: hips.position.y,
+    upperRestY: upper.position.y,
+  };
+}
+
+export function buildSoldier(side: Side, seed: number, withRpg = false, models?: LoadedModels): Rig {
+  if (models?.armyman) {
+    const glb = buildGlbSoldier(side, seed, withRpg, models);
+    if (glb) return glb;
+  }
   const key = `${side}:${withRpg ? "rpg" : "ak"}`;
   const group = new THREE.Group();
   const close = (templates[key] ??= makeTemplate(side, withRpg)).clone(true);
@@ -458,7 +570,7 @@ export function poseRig(
   flinch = 0,
   aimPitch = 0,
 ) {
-  r.distant.visible = distance > (r.distant.visible ? 62 : 70);
+  r.distant.visible = distance > (r.distant.visible ? 40 : 46);
   r.close.visible = !r.distant.visible;
   if (r.distant.visible) {
     r.distant.scale.y = 1 - 0.22 * crouch;
@@ -468,10 +580,32 @@ export function poseRig(
   }
   const lift = Math.abs(Math.cos(phase));
   const breath = Math.sin(time * 2.0 + r.seed) * 0.005;
-  const height = 0.924 - 0.295 * crouch + motion * (lift * 0.043 - 0.048);
   const swing = Math.sin(phase) * motion;
   const sway = Math.cos(phase) * motion;
 
+  if (r.isGlb) {
+    const baseHip = r.hipRestY ?? 0;
+    const baseUpper = r.upperRestY ?? -1.01;
+    r.hips.position.set(sway * 0.028, baseHip - crouch * 0.28 + motion * (lift * 0.032 - 0.03), 0);
+    r.hips.rotation.set(0, swing * 0.075, 0);
+    r.left.thigh.rotation.set(swing * 0.62 + crouch * 0.65, 0, -0.04);
+    r.left.lower.rotation.set(-Math.max(0, -swing * 0.55) - crouch * 1.15, 0, 0);
+    r.right.thigh.rotation.set(-swing * 0.62 + crouch * 0.65, 0, 0.04);
+    r.right.lower.rotation.set(-Math.max(0, swing * 0.55) - crouch * 1.15, 0, 0);
+    r.upper.position.set(0, baseUpper + breath, 0);
+    const lean = -0.08 - 0.1 * motion - crouch * 0.16 + flinch * 0.3;
+    r.upper.rotation.set(lean, -0.1 * focus - swing * 0.06 + flinch * 0.16, -0.03 * sway);
+    r.head.rotation.set(-lean * 0.6 - flinch * 0.22, (1 - focus) * Math.sin(time * 0.66 + r.seed) * 0.24, 0);
+    r.arms.rotation.set(aimPitch - lean * 0.5 + breath * 1.5, 0.04, 0);
+    // Raise armyman's real skeletal arms toward rifle
+    r.leftArm.upper.rotation.set(-1.12 - aimPitch * 0.6, 0.32, -0.14);
+    r.leftArm.fore.rotation.set(-0.52, 0.18, 0);
+    r.rightArm.upper.rotation.set(-1.05 - aimPitch * 0.6, -0.22, 0.12);
+    r.rightArm.fore.rotation.set(-0.62, -0.12, 0);
+    return;
+  }
+
+  const height = 0.924 - 0.295 * crouch + motion * (lift * 0.043 - 0.048);
   r.hips.position.set(sway * 0.032, height, 0);
   r.hips.rotation.set(0, swing * 0.086, 0);
   placeLeg(r.left, -1, phase, motion, crouch, height);
@@ -578,7 +712,7 @@ export function startRagdoll(rig: Rig, actorPos: THREE.Vector3, actorYaw: number
     time: 0,
     region,
     hitDir: hitDir.clone(),
-    hipPos: new THREE.Vector3(actorPos.x, groundY + 0.92, actorPos.z),
+    hipPos: new THREE.Vector3(actorPos.x, groundY + (rig.isGlb ? 0.2 : 0.92), actorPos.z),
     hipVel,
     hipYTarget: groundY + (hipTargetX < 0 ? 0.17 : 0.19),
     hipRot: new THREE.Vector3(rig.hips.rotation.x, actorYaw, rig.hips.rotation.z),

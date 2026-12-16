@@ -133,7 +133,7 @@ export function buildFoliage(root: THREE.Group, density: number, blockers: Colli
     geo.setIndex(c.indices);
     geo.computeBoundingSphere();
     const m = new THREE.Mesh(geo, tree ? woods : grasses);
-    m.castShadow = tree;
+    m.castShadow = false; // huge FPS win: no alpha-discard shadow map pass!
     m.name = tree ? "Forest" : "Verge";
     root.add(m);
   }

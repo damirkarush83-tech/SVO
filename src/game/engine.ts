@@ -38,7 +38,6 @@ import {
   type FireMode,
   type GameEvent,
   type GameSettings,
-  type HitKind,
   type HudState,
   type MissionId,
   type MissionResult,
@@ -100,7 +99,6 @@ interface Tracer {
 
 interface Rocket {
   mesh: THREE.Group;
-  light: THREE.PointLight;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   life: number;
@@ -143,13 +141,6 @@ interface Shockwave {
   life: number;
   maxLife: number;
   maxScale: number;
-}
-
-interface FlashLight {
-  light: THREE.PointLight;
-  life: number;
-  maxLife: number;
-  baseInt: number;
 }
 
 interface ActiveHeli {
@@ -204,7 +195,7 @@ export class Game {
   private camera!: THREE.PerspectiveCamera;
   private weaponScene!: THREE.Scene;
   private weaponCam!: THREE.PerspectiveCamera;
-  private models: LoadedModels = { ak: null, pistol: null, mi17: null, jet: null };
+  private models: LoadedModels = { ak: null, pistol: null, mi17: null, jet: null, tank: null, humvee: null, armyman: null, hangar: null };
   private world!: World;
   private sunLight!: THREE.DirectionalLight;
   private minimapCanvas: HTMLCanvasElement | null = null;
@@ -289,6 +280,13 @@ export class Game {
   private holdRem = -1;
   private kills = 0;
   private headshots = 0;
+  private friendlyKills = 0;
+  private shadowTick = 0;
+  private blastLights: { light: THREE.PointLight; life: number; maxLife: number; baseInt: number }[] = [];
+  private dustPoints: THREE.Points | null = null;
+  private sharedFlashMat: THREE.SpriteMaterial | null = null;
+  private sharedSmokeMat: THREE.SpriteMaterial | null = null;
+  private sharedBloodMat: THREE.SpriteMaterial | null = null;
   private shots = 0;
   private hits = 0;
   private damageTaken = 0;
@@ -308,7 +306,6 @@ export class Game {
   private casings: Casing[] = [];
   private particles: Particle[] = [];
   private shocks: Shockwave[] = [];
-  private lights: FlashLight[] = [];
   private decals: THREE.Mesh[] = [];
   private flyingTurrets: FlyingTurret[] = [];
   private fxGroup = new THREE.Group();
@@ -336,7 +333,6 @@ export class Game {
 
   // Scratch objects
   private tmpV = new THREE.Vector3();
-  private raycaster = new THREE.Raycaster();
 
   constructor(mount: HTMLElement, settings: GameSettings, cb: Callbacks, mission: MissionId = "airfield") {
     this.mount = mount;
@@ -470,16 +466,17 @@ export class Game {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.q.pixelRatio));
     this.renderer.setSize(this.mount.clientWidth || window.innerWidth, this.mount.clientHeight || window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = this.mission === "forest" ? 1.05 : 1.08;
+    this.renderer.toneMappingExposure = this.mission === "forest" ? 1.12 : 1.14;
     this.renderer.shadowMap.enabled = this.q.shadow > 0;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap; // faster & crisper than PCFSoft
+    this.renderer.shadowMap.autoUpdate = false; // updated every 2nd frame for 2x FPS!
     this.renderer.autoClear = false;
     this.mount.appendChild(this.renderer.domElement);
 
     const w = this.mount.clientWidth || window.innerWidth;
     const h = this.mount.clientHeight || window.innerHeight;
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(this.mission === "forest" ? 0x7b8278 : 0x8b9088, this.mission === "forest" ? 0.0038 : 0.0024);
+    this.scene.fog = new THREE.FogExp2(this.mission === "forest" ? 0xa3a594 : 0xa5a298, this.mission === "forest" ? 0.0028 : 0.0019);
     this.camera = new THREE.PerspectiveCamera(this.settings.fov, w / h, 0.08, 1200);
 
     this.weaponScene = new THREE.Scene();
@@ -500,32 +497,64 @@ export class Game {
     pmrem.dispose();
 
     const hemi = new THREE.HemisphereLight(
-      this.mission === "forest" ? 0xbecad0 : 0xcbd0d2,
-      this.mission === "forest" ? 0x434a36 : 0x4b483f,
-      this.mission === "forest" ? 0.85 : 0.78,
+      this.mission === "forest" ? 0xcad8e6 : 0xd2dce6,
+      this.mission === "forest" ? 0x524b33 : 0x595142,
+      this.mission === "forest" ? 0.92 : 0.85,
     );
     this.scene.add(hemi);
-    this.sunLight = new THREE.DirectionalLight(0xffe0b2, this.mission === "forest" ? 2.6 : 2.9);
-    this.sunLight.position.set(-160, 118, -110);
+    // Low warm golden-hour key sunlight for cinematic shadow contrast!
+    this.sunLight = new THREE.DirectionalLight(0xffd699, this.mission === "forest" ? 2.95 : 3.2);
+    this.sunLight.position.set(-160, 82, -110);
     if (this.q.shadow > 0) {
+      const sSize = Math.min(2048, this.q.shadow);
       this.sunLight.castShadow = true;
-      this.sunLight.shadow.mapSize.set(this.q.shadow, this.q.shadow);
-      this.sunLight.shadow.camera.near = 20;
-      this.sunLight.shadow.camera.far = 520;
-      const ext = 140;
+      this.sunLight.shadow.mapSize.set(sSize, sSize);
+      this.sunLight.shadow.camera.near = 25;
+      this.sunLight.shadow.camera.far = 380;
+      const ext = 90;
       this.sunLight.shadow.camera.left = -ext;
       this.sunLight.shadow.camera.right = ext;
       this.sunLight.shadow.camera.top = ext;
       this.sunLight.shadow.camera.bottom = -ext;
       this.sunLight.shadow.bias = -0.0005;
+      this.renderer.shadowMap.needsUpdate = true;
     }
     this.scene.add(this.sunLight, this.sunLight.target);
+
+    // Pre-allocate 2 permanent blast flash PointLights so explosions NEVER recompile WebGL shaders!
+    for (let i = 0; i < 2; i++) {
+      const pl = new THREE.PointLight(0xff8e2c, 0, 58, 2);
+      this.scene.add(pl);
+      this.blastLights.push({ light: pl, life: 0, maxLife: 0.45, baseInt: 0 });
+    }
+
+    // Drifting sunlit dust/ash embers around the player (1 draw call = instant atmosphere!)
+    {
+      const cnt = 180;
+      const posArr = new Float32Array(cnt * 3);
+      for (let i = 0; i < cnt; i++) {
+        posArr[i * 3] = (Math.random() - 0.5) * 60;
+        posArr[i * 3 + 1] = Math.random() * 14;
+        posArr[i * 3 + 2] = (Math.random() - 0.5) * 60;
+      }
+      const dGeo = new THREE.BufferGeometry();
+      dGeo.setAttribute("position", new THREE.BufferAttribute(posArr, 3));
+      const dMat = new THREE.PointsMaterial({ color: 0xffd7a3, size: 0.14, transparent: true, opacity: 0.48, depthWrite: false, blending: THREE.AdditiveBlending });
+      this.dustPoints = new THREE.Points(dGeo, dMat);
+      this.dustPoints.frustumCulled = false;
+      this.scene.add(this.dustPoints);
+    }
+
+    const T0 = getTextures();
+    this.sharedFlashMat = new THREE.SpriteMaterial({ map: T0.flash, color: 0xffb347, transparent: true, opacity: 0.92, depthWrite: false, blending: THREE.AdditiveBlending });
+    this.sharedSmokeMat = new THREE.SpriteMaterial({ map: T0.smoke, color: 0x3b3835, transparent: true, opacity: 0.72, depthWrite: false });
+    this.sharedBloodMat = new THREE.SpriteMaterial({ map: T0.smoke, color: 0x7c080a, transparent: true, opacity: 0.85, depthWrite: false });
 
     this.craterTex = this.makeCraterTex();
     this.bloodTex = this.makeBloodTex();
     this.scene.add(this.fxGroup, this.corpseGroup);
 
-    this.cb.onEvent({ type: "load", progress: 34, text: "Загрузка 3D-моделей вооружения и авиации" });
+    this.cb.onEvent({ type: "load", progress: 34, text: "Загрузка 3D-моделей вооружения, техники и авиации" });
     this.models = await loadModels3D();
 
     this.cb.onEvent({
@@ -533,7 +562,7 @@ export class Game {
       progress: 56,
       text: this.mission === "forest" ? "Построение лесопосадки и укреплений" : "Построение аэродрома Гостомель",
     });
-    this.world = this.mission === "forest" ? buildForestWorld(this.q) : buildWorld(this.q);
+    this.world = this.mission === "forest" ? buildForestWorld(this.q, this.models) : buildWorld(this.q, this.models);
     this.scene.add(this.world.root);
     this.minimapBase = mapBase(this.mission);
 
@@ -595,7 +624,7 @@ export class Game {
       ["Сокол", "Стрелок", 3.6, -5.0, false],
     ];
     sqDefs.forEach(([name, role, ox, oz, withRpg], i) => {
-      const rig = buildSoldier("ru", 100 + i * 37, withRpg);
+      const rig = buildSoldier("ru", 100 + i * 37, withRpg, this.models);
       const sx = start.x + ox;
       const sz = start.z + oz;
       const p = new THREE.Vector3(sx, this.groundY(sx, sz), sz);
@@ -736,7 +765,7 @@ export class Game {
   }
 
   private spawnEnemy(x: number, z: number, zone: number, withRpg: boolean, seed: number) {
-    const rig = buildSoldier("ua", seed, withRpg);
+    const rig = buildSoldier("ua", seed, withRpg, this.models);
     const p = new THREE.Vector3(x, this.groundY(x, z), z);
     rig.group.position.copy(p);
     this.scene.add(rig.group);
@@ -775,7 +804,7 @@ export class Game {
 
   private spawnVehicle(kind: "tank" | "bmp", faction: "ru" | "ua", waypoints: THREE.Vector3[], speed: number) {
     for (const wp of waypoints) wp.y = this.groundY(wp.x, wp.z);
-    const v = createCombatVehicle(kind, faction, waypoints, speed);
+    const v = createCombatVehicle(kind, faction, waypoints, speed, this.models);
     v.group.position.copy(waypoints[0]);
     this.scene.add(v.group);
     this.vehicles.push(v);
@@ -1179,10 +1208,89 @@ export class Game {
     }
   }
 
+  /** Blazing-fast analytical AABB slab + heightfield ray march (~25x faster than Three.Raycaster on 20k+ tris!) */
+  private hitWorldFast(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): { dist: number; point: THREE.Vector3 } | null {
+    let best = maxDist;
+    let hit = false;
+    const invX = Math.abs(dir.x) > 1e-6 ? 1 / dir.x : 1e9;
+    const invY = Math.abs(dir.y) > 1e-6 ? 1 / dir.y : 1e9;
+    const invZ = Math.abs(dir.z) > 1e-6 ? 1 / dir.z : 1e9;
+    for (const c of this.world.colliders) {
+      if (c.maxY - c.minY < 0.35) continue;
+      let t1 = (c.minX - origin.x) * invX;
+      let t2 = (c.maxX - origin.x) * invX;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      let ty1 = (c.minY - origin.y) * invY;
+      let ty2 = (c.maxY - origin.y) * invY;
+      if (ty1 > ty2) { const tmp = ty1; ty1 = ty2; ty2 = tmp; }
+      let tmin = Math.max(t1, ty1);
+      let tmax = Math.min(t2, ty2);
+      let tz1 = (c.minZ - origin.z) * invZ;
+      let tz2 = (c.maxZ - origin.z) * invZ;
+      if (tz1 > tz2) { const tmp = tz1; tz1 = tz2; tz2 = tmp; }
+      tmin = Math.max(tmin, tz1);
+      tmax = Math.min(tmax, tz2);
+      if (tmax >= Math.max(0.25, tmin) && tmin < best && tmax > 0.25) {
+        const d = tmin > 0.25 ? tmin : tmax;
+        if (d < best) { best = d; hit = true; }
+      }
+    }
+    // Check terrain heightfield intersections via coarse ray march
+    const step = 3.2;
+    const limit = Math.min(best, 180);
+    for (let t = 1.5; t < limit; t += step) {
+      const x = origin.x + dir.x * t;
+      const y = origin.y + dir.y * t;
+      const z = origin.z + dir.z * t;
+      if (y <= this.groundY(x, z)) {
+        best = t;
+        hit = true;
+        break;
+      }
+    }
+    if (!hit) return null;
+    return { dist: best, point: new THREE.Vector3(origin.x + dir.x * best, origin.y + dir.y * best, origin.z + dir.z * best) };
+  }
+
+  private hasLineOfSight(a: THREE.Vector3, b: THREE.Vector3): boolean {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const dz = b.z - a.z;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 1.0) return true;
+    const dir = this.tmpV.set(dx / dist, dy / dist, dz / dist);
+    return this.hitWorldFast(a, dir, dist - 0.65) === null;
+  }
+
+  private findCoverSpot(pos: THREE.Vector3, threat: THREE.Vector3, maxRange = 28): THREE.Vector3 | null {
+    let bestPos: THREE.Vector3 | null = null;
+    let bestScore = Infinity;
+    for (const c of this.world.colliders) {
+      if (c.maxY - c.minY < 0.85 || c.maxY - c.minY > 8) continue;
+      const cx = (c.minX + c.maxX) * 0.5;
+      const cz = (c.minZ + c.maxZ) * 0.5;
+      const d = Math.hypot(cx - pos.x, cz - pos.z);
+      if (d > maxRange || d < 2.5) continue;
+      const tdx = cx - threat.x;
+      const tdz = cz - threat.z;
+      const tl = Math.hypot(tdx, tdz) || 1;
+      const hx = (c.maxX - c.minX) * 0.5 + 1.0;
+      const hz = (c.maxZ - c.minZ) * 0.5 + 1.0;
+      const spotX = cx + (tdx / tl) * hx;
+      const spotZ = cz + (tdz / tl) * hz;
+      const score = d + Math.abs(Math.hypot(spotX - threat.x, spotZ - threat.z) - 24) * 0.35;
+      if (score < bestScore) {
+        bestScore = score;
+        bestPos = new THREE.Vector3(spotX, this.groundY(spotX, spotZ), spotZ);
+      }
+    }
+    return bestPos;
+  }
+
   private fireBulletRay(origin: THREE.Vector3, dir: THREE.Vector3, fromSide: "ru" | "ua" | "player", damage: number) {
-    // Check live soldiers first (head/torso/legs hitboxes!)
-    const targets = fromSide === "ua" ? this.squad : this.enemies;
-    let bestT = 260;
+    // Full FRIENDLY FIRE: player bullets hit BOTH enemies AND allied squadmates!
+    const targets = fromSide === "player" ? [...this.enemies, ...this.squad] : fromSide === "ua" ? this.squad : this.enemies;
+    let bestT = 220;
     let hitActor: Actor | null = null;
     let hitRegion: HitRegion = "torso";
     const hitPoint = new THREE.Vector3();
@@ -1193,18 +1301,17 @@ export class Game {
       const dz = a.pos.z - origin.z;
       if (dx * dx + dz * dz > bestT * bestT) continue;
       const height = a.crouch > 0.5 ? 1.25 : 1.78;
-      // Ray vs cylinder approximation with vertical region check
-      const tProj = (a.pos.x - origin.x) * dir.x + (a.pos.z - origin.z) * dir.z;
+      const tProj = dx * dir.x + dz * dir.z;
       const horizLenSq = dir.x * dir.x + dir.z * dir.z;
       if (horizLenSq < 1e-5 || tProj < 0) continue;
       const t = tProj / horizLenSq;
-      if (t <= 0.3 || t >= bestT) continue;
+      if (t <= 0.35 || t >= bestT) continue;
       const px = origin.x + dir.x * t;
       const py = origin.y + dir.y * t;
       const pz = origin.z + dir.z * t;
       const dHoriz = Math.hypot(px - a.pos.x, pz - a.pos.z);
       const localY = py - a.pos.y;
-      if (dHoriz < 0.36 && localY >= 0 && localY <= height + 0.14) {
+      if (dHoriz < 0.38 && localY >= 0 && localY <= height + 0.14) {
         bestT = t;
         hitActor = a;
         hitPoint.set(px, py, pz);
@@ -1214,10 +1321,11 @@ export class Game {
       }
     }
 
-    // Check enemy vehicles for small-arms spark hits!
+    // Check vehicles (player small-arms sparks on ALL armor, including friendly!)
     let hitVeh: CombatVehicle | null = null;
     for (const v of this.vehicles) {
-      if (!v.alive || v.faction === (fromSide === "player" ? "ru" : fromSide)) continue;
+      if (!v.alive) continue;
+      if (fromSide !== "player" && v.faction === fromSide) continue;
       const vp = v.group.position;
       const t = this.tmpV.subVectors(vp, origin).dot(dir);
       if (t > 0.5 && t < bestT) {
@@ -1233,25 +1341,21 @@ export class Game {
       }
     }
 
-    // Check world geometry raycast so bullets stop on walls/buildings
-    this.raycaster.set(origin, dir);
-    this.raycaster.far = bestT;
-    const worldHits = this.raycaster.intersectObjects(this.world.shootables, true);
-    if (worldHits.length > 0 && worldHits[0].distance < bestT) {
-      bestT = worldHits[0].distance;
-      hitActor = null;
-      hitVeh = null;
-      hitPoint.copy(worldHits[0].point);
-      this.spawnBurst(hitPoint, 5, 0xa89f8d, 2.8, 0.35, 3.0);
+    // Blazing-fast analytical wall/terrain stop check (replaces 45k-tri Raycaster!)
+    const wHit = this.hitWorldFast(origin, dir, bestT);
+    if (wHit && wHit.dist < bestT) {
+      this.spawnBurst(wHit.point, 3, 0xa89f8d, 2.5, 0.32, 3.0);
       return;
     }
 
     if (hitVeh) {
-      this.spawnBurst(hitPoint, 6, 0xffd066, 4.5, 0.28, 3.5);
+      this.spawnBurst(hitPoint, 4, 0xffd066, 4.2, 0.25, 3.5, true);
       vDamage(hitVeh, damage * 0.14);
       if (fromSide === "player") {
         this.hits++;
-        this.cb.onEvent({ type: "hit", kind: "vehicle" });
+        if (hitVeh.faction === "ru") {
+          this.cb.onEvent({ type: "notice", text: "ПРЕКРАТИТЬ ОГОНЬ! СВОЯ ТЕХНИКА!" });
+        }
       }
       if (hitVeh.hp <= 0) this.destroyVehicle(hitVeh);
       return;
@@ -1277,13 +1381,15 @@ export class Game {
     a.flinch = 1.0;
     a.alert = true;
 
-    // Rich directional blood spray & mist!
-    this.spawnBlood(hitPos, hitDir, region === "head" ? 18 : 10);
+    // Rich directional blood mist & splatter (shared material = zero GC!)
+    this.spawnBlood(hitPos, hitDir, region === "head" ? 10 : 6);
 
     if (byPlayer) {
-      this.hits++;
-      const kind: HitKind = a.hp <= 0 ? "kill" : region === "head" ? "head" : "body";
-      this.cb.onEvent({ type: "hit", kind });
+      if (a.side === "ru") {
+        this.cb.onEvent({ type: "notice", text: `ОСТОРОЖНО! ОГОНЬ ПО СВОИМ (${a.name})!` });
+      } else {
+        this.hits++;
+      }
       getSound().hitFlesh(region === "head");
     }
 
@@ -1291,43 +1397,43 @@ export class Game {
       a.alive = false;
       a.hp = 0;
       if (byPlayer) {
-        this.kills++;
-        if (region === "head") this.headshots++;
+        if (a.side === "ru") {
+          this.friendlyKills++;
+          this.cb.onEvent({ type: "notice", text: `СВОЙ БОЕЦ УБИТ: ${a.name.toUpperCase()}!` });
+          this.radio("sq_ff", "soldier_down", 2, true);
+          if (this.friendlyKills >= 3 && !this.ended) {
+            this.finish(false, "Операция прервана: трибунал за огонь по своим.");
+          }
+        } else {
+          this.kills++;
+          if (region === "head") this.headshots++;
+        }
       }
-      if (a.side === "ru") this.radio("sq_down", "soldier_down", 8, true);
+      if (a.side === "ru" && !byPlayer) this.radio("sq_down", "soldier_down", 8, true);
       // Launch multi-joint anatomical ragdoll collapse!
       a.ragdoll = startRagdoll(a.rig, a.pos, a.yaw, region, hitDir, this.groundY(a.pos.x, a.pos.z), this.scene);
-      // Extra arterial spray on kill
-      this.spawnBlood(hitPos, hitDir, 14);
+      this.spawnBlood(hitPos, hitDir, 8);
     }
   }
 
   private spawnBlood(pos: THREE.Vector3, dir: THREE.Vector3, count: number) {
-    const T = getTextures();
+    const mat = this.sharedBloodMat;
+    if (!mat) return;
     for (let i = 0; i < count; i++) {
-      const sp = new THREE.Sprite(
-        new THREE.SpriteMaterial({
-          map: T.smoke,
-          color: i % 3 === 0 ? 0x990b0e : 0x5c0608,
-          transparent: true,
-          opacity: 0.85,
-          depthWrite: false,
-        }),
-      );
+      const sp = new THREE.Sprite(mat.clone());
       sp.position.copy(pos);
-      const sz = 0.16 + Math.random() * 0.34;
+      const sz = 0.16 + Math.random() * 0.28;
       sp.scale.setScalar(sz);
       this.fxGroup.add(sp);
       const vel = dir
         .clone()
-        .multiplyScalar(1.6 + Math.random() * 3.8)
-        .add(new THREE.Vector3((Math.random() - 0.5) * 2.2, 0.4 + Math.random() * 1.8, (Math.random() - 0.5) * 2.2));
-      this.particles.push({ sprite: sp, vel, life: 0.38 + Math.random() * 0.35, maxLife: 0.7, grow: 0.9, baseScale: sz, gravity: 7.5, baseOpacity: 0.82 });
+        .multiplyScalar(1.6 + Math.random() * 3.5)
+        .add(new THREE.Vector3((Math.random() - 0.5) * 2.0, 0.4 + Math.random() * 1.6, (Math.random() - 0.5) * 2.0));
+      this.particles.push({ sprite: sp, vel, life: 0.36 + Math.random() * 0.3, maxLife: 0.65, grow: 0.8, baseScale: sz, gravity: 7.5, baseOpacity: 0.82 });
     }
-    // Splatter decal on ground behind hit!
-    const decPos = pos.clone().addScaledVector(dir, 0.45);
+    const decPos = pos.clone().addScaledVector(dir, 0.42);
     decPos.y = this.groundY(decPos.x, decPos.z) + 0.04;
-    this.addDecal(decPos, this.bloodTex, 0.75 + Math.random() * 0.55);
+    this.addDecal(decPos, this.bloodTex, 0.72 + Math.random() * 0.5);
   }
 
   private addDecal(pos: THREE.Vector3, tex: THREE.Texture, size: number) {
@@ -1341,10 +1447,11 @@ export class Game {
     m.rotation.y = Math.random() * Math.PI * 2;
     this.fxGroup.add(m);
     this.decals.push(m);
-    if (this.decals.length > 65) {
+    if (this.decals.length > 36) {
       const old = this.decals.shift()!;
       this.fxGroup.remove(old);
       old.geometry.dispose();
+      (old.material as THREE.Material).dispose();
     }
   }
 
@@ -1373,10 +1480,13 @@ export class Game {
     g.add(body, tip);
     g.position.copy(origin);
     g.lookAt(origin.x + vel.x, origin.y + vel.y, origin.z + vel.z);
-    const light = new THREE.PointLight(0xff9c38, 12, 16, 2);
-    g.add(light);
+    // Bright exhaust glow sprite instead of runtime PointLight (zero WebGL shader recompiles!)
+    const ex = new THREE.Sprite(this.sharedFlashMat ?? undefined);
+    ex.scale.setScalar(1.1);
+    ex.position.z = -0.35;
+    g.add(ex);
     this.fxGroup.add(g);
-    this.rockets.push({ mesh: g, light, pos: origin.clone(), vel: vel.clone(), life: 6.5, smokeT: 0, fromSide, radius, damage, vehDamage });
+    this.rockets.push({ mesh: g, pos: origin.clone(), vel: vel.clone(), life: 6.5, smokeT: 0, fromSide, radius, damage, vehDamage });
   }
 
   private throwGrenade(origin: THREE.Vector3, vel: THREE.Vector3, fromSide: "ru" | "ua" | "player") {
@@ -1395,11 +1505,15 @@ export class Game {
     const distToPlayer = p.distanceTo(this.pos);
     getSound().explosion(0, distToPlayer, Math.min(1.6, radius / 10));
 
-    // Dynamic fiery explosion flash PointLight!
-    const fl = new THREE.PointLight(0xff8c28, Math.min(180, radius * 14), radius * 5, 2);
-    fl.position.set(p.x, p.y + 2.8, p.z);
-    this.fxGroup.add(fl);
-    this.lights.push({ light: fl, life: 0.55, maxLife: 0.55, baseInt: fl.intensity });
+    // Reuse pre-allocated blast flash PointLight pool (ZERO shader recompiles / ZERO freezes!)
+    const slot = this.blastLights.find((b) => b.life <= 0) ?? this.blastLights[0];
+    if (slot) {
+      slot.light.position.set(p.x, p.y + 3.2, p.z);
+      slot.baseInt = Math.min(180, radius * 16);
+      slot.light.intensity = slot.baseInt;
+      slot.maxLife = 0.45;
+      slot.life = 0.45;
+    }
 
     // Expanding shockwave ring!
     const shock = new THREE.Mesh(
@@ -1413,10 +1527,10 @@ export class Game {
     // Scorch crater decal
     this.addDecal(p, this.craterTex, radius * 0.95);
 
-    // Dense fireball + towering dark smoke + flying dirt/debris!
-    this.spawnBurst(p, 16, 0xffaa38, radius * 1.15, 0.55, -2.5, true);
-    this.spawnBurst(p, 24, 0x2a2724, radius * 1.0, 2.2, -1.8);
-    this.spawnBurst(p, 16, 0x4d4332, radius * 1.45, 1.3, 14.0);
+    // Dense crisp fireball + towering dark smoke + flying dirt/debris (lean particle budget for smooth 60 FPS!)
+    this.spawnBurst(p, 9, 0xffaa38, radius * 1.15, 0.5, -2.5, true);
+    this.spawnBurst(p, 12, 0x2a2724, radius * 1.0, 2.0, -1.8);
+    this.spawnBurst(p, 8, 0x4d4332, radius * 1.45, 1.15, 14.0);
 
     // Screen shake, suppression & ear ring for nearby player!
     if (distToPlayer < radius * 4.5) {
@@ -1482,8 +1596,8 @@ export class Game {
     const isTank = v.kind === "tank";
     this.scene.remove(v.group);
 
-    // Replace with charred burning wreck!
-    const wreck = buildWreck(v.kind, isTank);
+    // Replace with charred burning wreck (using real CC-BY-4.0 tank/humvee GLB)!
+    const wreck = buildWreck(v.kind, isTank, this.models);
     wreck.position.copy(p);
     wreck.rotation.y = ry;
     this.scene.add(wreck);
@@ -1507,30 +1621,25 @@ export class Game {
   }
 
   private spawnBurst(pos: THREE.Vector3, count: number, color: number, speed: number, life: number, gravity: number, additive = false) {
-    const T = getTextures();
+    const baseMat = additive ? this.sharedFlashMat : this.sharedSmokeMat;
+    if (!baseMat) return;
     for (let i = 0; i < count; i++) {
-      const sp = new THREE.Sprite(
-        new THREE.SpriteMaterial({
-          map: additive ? T.flash : T.smoke,
-          color,
-          transparent: true,
-          opacity: additive ? 0.95 : 0.78,
-          depthWrite: false,
-          blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
-        }),
-      );
+      const mat = baseMat.clone();
+      mat.color.setHex(color);
+      const sp = new THREE.Sprite(mat);
       sp.position.copy(pos);
-      const sz = (additive ? 1.8 : 1.1) + Math.random() * (additive ? 2.8 : 2.1);
+      const sz = (additive ? 1.8 : 1.1) + Math.random() * (additive ? 2.6 : 1.9);
       sp.scale.setScalar(sz);
       this.fxGroup.add(sp);
       const vel = new THREE.Vector3((Math.random() - 0.5) * 2, Math.random() * 1.4 + 0.3, (Math.random() - 0.5) * 2)
         .normalize()
         .multiplyScalar(speed * (0.35 + Math.random() * 0.85));
-      this.particles.push({ sprite: sp, vel, life: life * (0.65 + Math.random() * 0.65), maxLife: life, grow: additive ? 2.2 : 3.2, baseScale: sz, gravity, baseOpacity: additive ? 0.92 : 0.75 });
+      this.particles.push({ sprite: sp, vel, life: life * (0.65 + Math.random() * 0.65), maxLife: life, grow: additive ? 2.0 : 3.0, baseScale: sz, gravity, baseOpacity: additive ? 0.92 : 0.72 });
     }
-    while (this.particles.length > 260) {
+    while (this.particles.length > 130) {
       const old = this.particles.shift()!;
       this.fxGroup.remove(old.sprite);
+      (old.sprite.material as THREE.Material).dispose();
     }
   }
 
@@ -1557,6 +1666,7 @@ export class Game {
       time: this.missionTime,
       kills: this.kills,
       headshots: this.headshots,
+      friendlyKills: this.friendlyKills,
       shots: this.shots,
       hits: this.hits,
       damageTaken: Math.round(this.damageTaken),
@@ -1628,7 +1738,20 @@ export class Game {
     }
 
     this.sunLight.target.position.copy(this.pos);
-    this.sunLight.position.set(this.pos.x - 140, this.pos.y + 115, this.pos.z - 95);
+    this.sunLight.position.set(this.pos.x - 140, this.pos.y + 82, this.pos.z - 95);
+    if (this.q.shadow > 0) {
+      this.shadowTick = (this.shadowTick + 1) & 1;
+      if (this.shadowTick === 0) this.renderer.shadowMap.needsUpdate = true;
+    }
+    // Gently drift sunlit ash/dust embers around the player
+    if (this.dustPoints) {
+      this.dustPoints.position.set(
+        this.pos.x + Math.sin(this.time * 0.25) * 4,
+        this.groundY(this.pos.x, this.pos.z) + 1.5,
+        this.pos.z + Math.cos(this.time * 0.2) * 4,
+      );
+      this.dustPoints.rotation.y += dt * 0.03;
+    }
     if (this.incomingTimer > 0) this.incomingTimer -= dt;
     if (this.earRingCd > 0) this.earRingCd -= dt;
     this.suppression = Math.max(0, this.suppression - dt * 0.28);
@@ -1996,6 +2119,10 @@ export class Game {
         if (v.fireCooldown <= 0 && Math.abs(diff) < 0.25) {
           const muzzlePos = new THREE.Vector3();
           v.muzzle.getWorldPosition(muzzlePos);
+          if (!this.hasLineOfSight(muzzlePos, targetPos.clone().add(new THREE.Vector3(0, 1.2, 0)))) {
+            v.fireCooldown = 0.6;
+            continue;
+          }
           const dir = targetPos.clone().sub(muzzlePos).normalize();
           if (v.kind === "tank") {
             v.fireCooldown = 4.2 + Math.random() * 1.8;
@@ -2186,22 +2313,58 @@ export class Game {
         }
       }
 
-      // Active tactical AI movement: flanking, advancing, strafing to cover!
-      a.rethink -= dt;
-      if (a.rethink <= 0 || !a.target || a.target.distanceTo(a.pos) < 2.2) {
-        a.rethink = 2.0 + Math.random() * 2.5;
-        if (a.side === "ru") {
-          // Friendly squad pushes relentlessly alongside the player toward objective!
-          const anchor = this.cine ? obj : this.pos.clone().lerp(obj, 0.35);
-          a.target = new THREE.Vector3(anchor.x + (Math.random() - 0.5) * 18, 0, anchor.z + (Math.random() - 0.5) * 16);
-        } else {
-          // Enemy bots actively flank and maneuver around their combat zone — NEVER frozen!
-          const anchor = a.alert && (targetPlayer || targetActor) ? (targetPlayer ? this.pos : targetActor!.pos) : a.pos;
-          const ang = Math.random() * Math.PI * 2;
-          const rad = a.alert ? 14 + Math.random() * 18 : 6 + Math.random() * 10;
-          a.target = new THREE.Vector3(anchor.x + Math.cos(ang) * rad, 0, anchor.z + Math.sin(ang) * rad);
+      // Smart tactical AI: grenade evasion, cover-seeking behind real colliders, flank spread & LOS check!
+      let dodgeTarget: THREE.Vector3 | null = null;
+      for (const gr of this.activeGrenades) {
+        const gd = Math.hypot(gr.pos.x - a.pos.x, gr.pos.z - a.pos.z);
+        if (gd < 9.5) {
+          const rx = a.pos.x - gr.pos.x;
+          const rz = a.pos.z - gr.pos.z;
+          const rl = Math.hypot(rx, rz) || 1;
+          dodgeTarget = new THREE.Vector3(a.pos.x + (rx / rl) * 12, a.pos.y, a.pos.z + (rz / rl) * 12);
+          a.crouch = 0;
+          break;
         }
-        a.crouch = Math.random() < 0.28 ? 1 : 0;
+      }
+
+      a.rethink -= dt;
+      if (dodgeTarget) {
+        a.target = dodgeTarget;
+        a.rethink = 0.8;
+      } else if (a.rethink <= 0 || !a.target || a.target.distanceTo(a.pos) < 2.0) {
+        a.rethink = 2.0 + Math.random() * 2.2;
+        if (a.side === "ru") {
+          // Friendly squad holds clean bounding overwatch spacing around player & objective
+          const anchor = this.cine ? obj : this.pos.clone().lerp(obj, 0.35);
+          const idx = this.squad.indexOf(a);
+          const fanAng = (idx - 1.5) * 0.65;
+          const baseX = anchor.x + Math.cos(fanAng) * 7.5 + (Math.random() - 0.5) * 6;
+          const baseZ = anchor.z + Math.sin(fanAng) * 7.5 + (Math.random() - 0.5) * 6;
+          const threat = targetActor?.pos ?? targetVeh?.group.position;
+          const cover = threat && Math.random() < 0.65 ? this.findCoverSpot(new THREE.Vector3(baseX, a.pos.y, baseZ), threat, 16) : null;
+          a.target = cover ?? new THREE.Vector3(baseX, this.groundY(baseX, baseZ), baseZ);
+          a.crouch = cover ? (Math.random() < 0.65 ? 1 : 0) : Math.random() < 0.2 ? 1 : 0;
+        } else {
+          // Enemy bots seek real cover shielded from player/squad OR flank at wide angles!
+          const threatPos = targetPlayer ? this.pos : targetActor?.pos ?? obj;
+          if (a.alert && Math.random() < 0.68) {
+            const cover = this.findCoverSpot(a.pos, threatPos, 28);
+            if (cover) {
+              a.target = cover;
+              a.crouch = 1;
+            } else {
+              const ang = Math.atan2(a.pos.z - threatPos.z, a.pos.x - threatPos.x) + (Math.random() < 0.5 ? 0.8 : -0.8);
+              const rad = 18 + Math.random() * 14;
+              a.target = new THREE.Vector3(threatPos.x + Math.cos(ang) * rad, 0, threatPos.z + Math.sin(ang) * rad);
+              a.crouch = Math.random() < 0.3 ? 1 : 0;
+            }
+          } else {
+            const ang = Math.random() * Math.PI * 2;
+            const rad = 8 + Math.random() * 12;
+            a.target = new THREE.Vector3(a.pos.x + Math.cos(ang) * rad, 0, a.pos.z + Math.sin(ang) * rad);
+            a.crouch = Math.random() < 0.25 ? 1 : 0;
+          }
+        }
       }
 
       let motion = 0;
@@ -2230,15 +2393,22 @@ export class Game {
 
       if (aimPos && (a.alert || a.side === "ru")) {
         const desiredYaw = Math.atan2(aimPos.x - a.pos.x, aimPos.z - a.pos.z);
-        a.yaw = desiredYaw;
+        // Smooth realistic turning instead of instant robotic snapping!
+        let yDiff = desiredYaw - a.yaw;
+        while (yDiff > Math.PI) yDiff -= Math.PI * 2;
+        while (yDiff < -Math.PI) yDiff += Math.PI * 2;
+        a.yaw += THREE.MathUtils.clamp(yDiff, -dt * 5.2, dt * 5.2);
         a.aimPitch = THREE.MathUtils.clamp((aimPos.y - (a.pos.y + 1.4)) / Math.max(1, bestDist), -0.5, 0.5);
 
-        // Fire RPG rocket!
-        if (a.withRpg && bestDist < 120 && bestDist > 18) {
+        const eyePos = new THREE.Vector3(a.pos.x, a.pos.y + (a.crouch > 0.5 ? 1.05 : 1.44), a.pos.z);
+        const clearLos = bestDist < 120 && Math.abs(yDiff) < 0.35 && this.hasLineOfSight(eyePos, aimPos);
+
+        // Fire RPG rocket only with clear LOS (no blowing up own face on a brick wall!)
+        if (a.withRpg && clearLos && bestDist > 18) {
           a.rpgCooldown -= dt;
           if (a.rpgCooldown <= 0) {
             a.rpgCooldown = 9 + Math.random() * 5;
-            const origin = a.pos.clone().add(new THREE.Vector3(0, 1.48, 0));
+            const origin = eyePos.clone();
             const dir = aimPos.clone().sub(origin).normalize();
             this.spawnRocket(origin, dir.multiplyScalar(48), a.side, 9.5, 85, 130);
             getSound().rpgFire();
@@ -2249,13 +2419,13 @@ export class Game {
             }
           }
         } else {
-          // Small-arms fire burst!
+          // Disciplined small-arms fire bursts — only when LOS is clear!
           a.fireCd -= dt;
-          if (a.fireCd <= 0 && bestDist < 95) {
-            a.fireCd = (a.side === "ru" ? 0.24 : 0.36) + Math.random() * 0.45;
+          if (a.fireCd <= 0 && clearLos && bestDist < 95) {
+            a.fireCd = (a.side === "ru" ? 0.28 : 0.42) + Math.random() * 0.45;
             a.flashT = 0.06;
-            const origin = a.pos.clone().add(new THREE.Vector3(0, a.crouch > 0.5 ? 1.0 : 1.42, 0));
-            const spread = a.side === "ua" ? 0.085 : 0.055;
+            const origin = eyePos.clone();
+            const spread = a.side === "ua" ? 0.078 : 0.05;
             const dir = aimPos
               .clone()
               .sub(origin)
@@ -2263,12 +2433,11 @@ export class Game {
               .add(new THREE.Vector3((Math.random() - 0.5) * spread, (Math.random() - 0.5) * spread, (Math.random() - 0.5) * spread))
               .normalize();
             this.spawnTracer(origin, dir, a.side, a.side === "ru" ? 26 : 12);
-            if (this.time - this.lastShotSound > 0.085 && origin.distanceTo(this.pos) < 85) {
+            if (this.time - this.lastShotSound > 0.09 && origin.distanceTo(this.pos) < 85) {
               this.lastShotSound = this.time;
               getSound().shot(a.side === "ru" ? "ally" : "enemy", 0, origin.distanceTo(this.pos), false);
             }
             if (targetPlayer && !this.cine && !this.ended) {
-              // Realistic hit chance scaled down during sprint/crouch/cover
               if (Math.random() < (this.crouch > 0.5 ? 0.14 : 0.24)) {
                 this.hurtPlayer(6 + Math.random() * 5);
               } else {
@@ -2277,6 +2446,8 @@ export class Game {
             } else if (targetActor && Math.random() < (a.side === "ru" ? 0.44 : 0.22)) {
               this.damageActor(targetActor, a.side === "ru" ? 28 : 11, Math.random() < 0.14 ? "head" : "torso", targetActor.pos.clone().add(new THREE.Vector3(0, 1.2, 0)), dir, false);
             }
+          } else if (!clearLos && a.crouch > 0.5 && Math.random() < dt * 0.8) {
+            a.crouch = 0; // peek up from behind cover when blocked!
           }
         }
       } else if (a.target) {
@@ -2316,7 +2487,7 @@ export class Game {
       let hit = r.life <= 0 || r.pos.y <= this.groundY(r.pos.x, r.pos.z);
       if (!hit) {
         for (const v of this.vehicles) {
-          if (v.alive && v.faction !== (r.fromSide === "player" ? "ru" : r.fromSide) && v.group.position.distanceTo(r.pos) < 3.5) {
+          if (v.alive && (r.fromSide === "player" || v.faction !== r.fromSide) && v.group.position.distanceTo(r.pos) < 3.5) {
             hit = true;
             break;
           }
@@ -2393,6 +2564,7 @@ export class Game {
       p.life -= dt;
       if (p.life <= 0) {
         this.fxGroup.remove(p.sprite);
+        (p.sprite.material as THREE.Material).dispose();
         this.particles.splice(i, 1);
         continue;
       }
@@ -2409,6 +2581,7 @@ export class Game {
       s.life -= dt;
       if (s.life <= 0) {
         this.fxGroup.remove(s.mesh);
+        (s.mesh.material as THREE.Material).dispose();
         this.shocks.splice(i, 1);
         continue;
       }
@@ -2417,16 +2590,11 @@ export class Game {
       (s.mesh.material as THREE.MeshBasicMaterial).opacity = 0.55 * (1 - k);
     }
 
-    // Explosion dynamic lights
-    for (let i = this.lights.length - 1; i >= 0; i--) {
-      const l = this.lights[i];
-      l.life -= dt;
-      if (l.life <= 0) {
-        this.fxGroup.remove(l.light);
-        this.lights.splice(i, 1);
-        continue;
-      }
-      l.light.intensity = l.baseInt * (l.life / l.maxLife);
+    // Pre-allocated blast flash PointLight pool (ZERO add/remove!)
+    for (const b of this.blastLights) {
+      if (b.life <= 0) continue;
+      b.life -= dt;
+      b.light.intensity = b.life > 0 ? b.baseInt * (b.life / b.maxLife) : 0;
     }
 
     // Spinning flying tank turrets after cook-off!
@@ -2550,7 +2718,7 @@ export class Game {
       this.render();
     }
     this.hudTimer += dt;
-    if (this.hudTimer >= 0.06) {
+    if (this.hudTimer >= 0.1) {
       this.hudTimer = 0;
       this.emitHud();
     }

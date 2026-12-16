@@ -89,21 +89,6 @@
 .field-map figcaption span:nth-of-type(4)::before { background: #ef5340; border-radius: 2px; }
 .field-map .map-tip { margin-top: 3em; }
 
-.reticle { position: absolute; left: 50%; top: 50%; width: 0; height: 0; pointer-events: none; }
-.reticle i { position: absolute; background: rgba(250, 250, 240, 0.88); box-shadow: 0 0 3px #000a; }
-.reticle i.v { width: 2px; height: 8px; }
-.reticle i.h { height: 2px; width: 8px; }
-.reticle .dot { position: absolute; left: -1.5px; top: -1.5px; width: 3px; height: 3px; border-radius: 50%; background: var(--amber); }
-
-.hitmarker { position: absolute; left: 50%; top: 50%; width: 0; height: 0; pointer-events: none; animation: hitpop .22s ease-out both; }
-.hitmarker i { position: absolute; width: 10px; height: 2px; background: #fff; box-shadow: 0 0 4px #000; transform-origin: center; }
-.hitmarker.lethal i { background: #ff4733; height: 2.6px; width: 12px; }
-.hitmarker .a { transform: translate(-11px, -7px) rotate(45deg); }
-.hitmarker .b { transform: translate(1px, -7px) rotate(-45deg); }
-.hitmarker .c { transform: translate(-11px, 5px) rotate(-45deg); }
-.hitmarker .d { transform: translate(1px, 5px) rotate(45deg); }
-@keyframes hitpop { from { transform: scale(1.25); opacity: 1; } to { transform: scale(0.95); opacity: 0; } }
-
 .pgo-scope { position: absolute; inset: 0; display: grid; place-items: center; background: radial-gradient(circle at center, transparent 28vh, #000 38vh); pointer-events: none; }
 .pgo-svg { width: min(86vh, 86vw); height: min(86vh, 86vw); opacity: .94; }
 

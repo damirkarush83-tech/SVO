@@ -5,6 +5,7 @@ import { buildBmp, buildTank, buildTruck, glassMat, rb } from "./vehicles";
 import { buildPavement, groundMaterial } from "./surface";
 import { airfieldDetails } from "./airfieldDetails";
 import { buildFoliage } from "./foliage";
+import { cloneGltfScene, type LoadedModels } from "./assets3d";
 import type { QualityPreset } from "./types";
 
 export const POI = {
@@ -111,7 +112,7 @@ function archStrip(t0: number, t1: number, halfSpan: number, rise: number, depth
   return geo;
 }
 
-export function buildWorld(quality: QualityPreset): World {
+export function buildWorld(quality: QualityPreset, models?: LoadedModels): World {
   const T = getTextures();
   const root = new THREE.Group();
   const solid = new THREE.Group();
@@ -524,7 +525,7 @@ export function buildWorld(quality: QualityPreset): World {
     }
     const inst = new THREE.InstancedMesh(bagGeo, bagMat, mats.length);
     mats.forEach((m, i) => inst.setMatrixAt(i, m));
-    inst.castShadow = true;
+    inst.castShadow = false;
     inst.receiveShadow = true;
     inst.frustumCulled = false;
     solid.add(inst);
@@ -564,7 +565,7 @@ export function buildWorld(quality: QualityPreset): World {
     }
     const pin = new THREE.InstancedMesh(postGeo, postMat, posts.length);
     posts.forEach((m, i) => pin.setMatrixAt(i, m));
-    pin.castShadow = true;
+    pin.castShadow = false;
     pin.frustumCulled = false;
     solid.add(pin);
   }
@@ -644,6 +645,95 @@ export function buildWorld(quality: QualityPreset): World {
     }
   }
 
+  /* ------------------ Real CC-BY-4.0 Hangar & Dense Instanced Airfield Clutter ------------------ */
+  if (models?.hangar) {
+    const h = cloneGltfScene(models.hangar);
+    h.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        o.castShadow = true;
+        o.receiveShadow = true;
+      }
+    });
+    // hangar.glb raw size: 61.8m wide x 19.3m tall x 89.2m long -> scale 0.65 (~40m x 12.5m x 58m)
+    h.scale.setScalar(0.62);
+    h.position.set(162, 1.5, -18);
+    h.rotation.y = Math.PI / 2;
+    solid.add(h);
+    addAabb(162, -18, 54, 38, 0, 14);
+  }
+  {
+    const dObj = new THREE.Object3D();
+    const colTmp = new THREE.Color();
+    const rFill = rng(5150);
+
+    // Shipping containers (instanced tactical cover across KPP, apron, taxiway & terminal yard!)
+    const contMat = std({ map: cloneTex(T.corrugated, 3, 2), roughness: 0.72, metalness: 0.3 });
+    const contSpots: [number, number, number, number][] = [
+      [-52, -214, 0.05, 0x45523b], [-60, -214, 0.05, 0x6f4331], [-2, -206, 1.52, 0x3b4856],
+      [-58, -142, 0.22, 0x4b4e49], [14, -158, -0.1, 0x633e2f], [22, -154, -0.1, 0x41503b],
+      [-48, -96, 1.55, 0x3e4d5c], [-48, -88, 1.55, 0x6e4230], [34, -92, 0.08, 0x45523b],
+      [-68, 18, 1.48, 0x5c4734], [52, -24, 0.14, 0x3d4b58], [94, -46, 0.02, 0x45523b],
+      [112, 20, 1.52, 0x6a3e2e], [128, 72, 0.05, 0x41503b], [-118, 14, 0.4, 0x4f554f],
+      [18, 42, -0.35, 0x3a4856],
+    ];
+    const contInst = new THREE.InstancedMesh(rb(6.1, 2.6, 2.45, 0.04, 1), contMat, contSpots.length);
+    contSpots.forEach(([x, z, ry, hex], i) => {
+      dObj.position.set(x, 1.3, z);
+      dObj.rotation.set(0, ry, 0);
+      dObj.scale.set(1, 1, 1);
+      dObj.updateMatrix();
+      contInst.setMatrixAt(i, dObj.matrix);
+      contInst.setColorAt(i, colTmp.setHex(hex));
+      addAabb(x, z, 6.1, 2.45, ry, 2.6);
+    });
+    contInst.castShadow = true;
+    contInst.receiveShadow = true;
+    if (contInst.instanceColor) contInst.instanceColor.needsUpdate = true;
+    solid.add(contInst);
+
+    // 200L Oil Drums & Fuel Barrels (clustered near KPP, hangars, containers & apron!)
+    const drumMat = std({ color: 0xffffff, roughness: 0.62, metalness: 0.55 });
+    const drumAnchors = [
+      [-18, -220], [-36, -220], [-48, -142], [18, -150], [-44, -84], [36, -84],
+      [-58, 18], [50, -18], [98, -40], [116, 24], [62, 62], [86, 66], [24, 38],
+      [-18, 22], [10, 68], [132, 68],
+    ];
+    const drumInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.3, 0.3, 0.92, 10), drumMat, drumAnchors.length * 4);
+    const pal = [0x6e3a29, 0x3b4938, 0x3a4a5b, 0x52463a, 0x82552b];
+    let di = 0;
+    for (const [ax, az] of drumAnchors) {
+      for (let k = 0; k < 4; k++) {
+        const tipped = k === 3 && rFill() < 0.4;
+        dObj.position.set(ax + (rFill() - 0.5) * 6.5, tipped ? 0.3 : 0.46, az + (rFill() - 0.5) * 6.5);
+        dObj.rotation.set(tipped ? Math.PI / 2 : 0, rFill() * Math.PI * 2, 0);
+        dObj.scale.set(1, 1, 1);
+        dObj.updateMatrix();
+        drumInst.setMatrixAt(di, dObj.matrix);
+        drumInst.setColorAt(di, colTmp.setHex(pal[Math.floor(rFill() * pal.length)]));
+        di++;
+      }
+    }
+    drumInst.receiveShadow = true;
+    if (drumInst.instanceColor) drumInst.instanceColor.needsUpdate = true;
+    solid.add(drumInst);
+
+    // Wooden supply pallets & ammo crates scattered at staging zones
+    const crateM2 = std({ color: 0x545d42, roughness: 0.78, metalness: 0.14, map: cloneTex(T.metal, 1, 1) });
+    const ammoInst = new THREE.InstancedMesh(rb(1.2, 0.56, 0.7, 0.04, 1), crateM2, drumAnchors.length * 3);
+    let ai = 0;
+    for (const [ax, az] of drumAnchors) {
+      for (let k = 0; k < 3; k++) {
+        dObj.position.set(ax + (rFill() - 0.5) * 8, 0.28, az + (rFill() - 0.5) * 8);
+        dObj.rotation.set(0, rFill() * Math.PI, 0);
+        dObj.scale.set(0.85 + rFill() * 0.4, 0.8 + rFill() * 0.5, 0.85 + rFill() * 0.35);
+        dObj.updateMatrix();
+        ammoInst.setMatrixAt(ai++, dObj.matrix);
+      }
+    }
+    ammoInst.receiveShadow = true;
+    solid.add(ammoInst);
+  }
+
   /* ------------------------- дымы и очаги пожаров ------------------------ */
   interface SmokeSet {
     sprites: THREE.Sprite[];
@@ -654,7 +744,7 @@ export function buildWorld(quality: QualityPreset): World {
     dark: boolean;
   }
   const smokes: SmokeSet[] = [];
-  const fireGlow: { sprite: THREE.Sprite; light: THREE.PointLight; ph: number }[] = [];
+  const fireGlow: { sprite: THREE.Sprite; halo: THREE.Sprite; power: number; ph: number }[] = [];
   const makeSmoke = (x: number, y: number, z: number, count: number, height: number, size: number, color: number, dark = true) => {
     const r = rng(Math.floor(x * 13 + z * 7 + 999));
     const seeds: SmokeSet["seeds"] = [];
@@ -669,24 +759,29 @@ export function buildWorld(quality: QualityPreset): World {
     }
     smokes.push({ sprites: arr, seeds, base: new THREE.Vector3(x, y, z), height, size, dark });
   };
-  makeSmoke(-137, 20, 78, 22, 95, 13, 0x2c2b29);
-  makeSmoke(-146, 19, 84, 12, 70, 11, 0x3a3836);
-  makeSmoke(5, 3.2, 124, 16, 60, 10, 0x2a2826);
-  makeSmoke(386, 3, -206, 15, 80, 17, 0x4a4744);
+  makeSmoke(-137, 20, 78, 16, 95, 13, 0x262422);
+  makeSmoke(-146, 19, 84, 9, 70, 11, 0x353331);
+  makeSmoke(5, 3.2, 124, 12, 60, 10, 0x242220);
+  makeSmoke(386, 3, -206, 10, 80, 17, 0x45423f);
   const makeFire = (x: number, y: number, z: number, power: number) => {
-    const m = new THREE.SpriteMaterial({ map: T.flash, color: 0xffa14a, transparent: true, opacity: 0.8, depthWrite: false, blending: THREE.AdditiveBlending, fog: true });
-    const s = new THREE.Sprite(m);
+    // ZERO PointLight shader recompiles! Additive flame + warm glow billboard!
+    const s = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: T.flash, color: 0xffa14a, transparent: true, opacity: 0.85, depthWrite: false, blending: THREE.AdditiveBlending, fog: true, toneMapped: false }),
+    );
     s.position.set(x, y, z);
-    s.scale.setScalar(power * 2.2);
+    s.scale.setScalar(power * 2.3);
     fx.add(s);
-    const light = new THREE.PointLight(0xff8a3c, power * 8, 55, 2);
-    light.position.set(x, y + 1.5, z);
-    fx.add(light);
-    fireGlow.push({ sprite: s, light, ph: Math.random() * 6 });
+    const halo = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: T.smoke, color: 0xff6b1f, transparent: true, opacity: 0.25, depthWrite: false, blending: THREE.AdditiveBlending, fog: true }),
+    );
+    halo.position.set(x, y + 1.4, z);
+    halo.scale.setScalar(power * 7.5);
+    fx.add(halo);
+    fireGlow.push({ sprite: s, halo, power, ph: Math.random() * 6 });
   };
   makeFire(-137, 22, 78, 2.4);
   makeFire(5, 2.4, 124, 1.9);
-  makeSmoke(560, 40, 420, 10, 130, 28, 0x55514c);
+  makeSmoke(560, 40, 420, 8, 130, 28, 0x55514c);
 
   animators.push((t, dt) => {
     for (const sm of smokes) {
@@ -708,9 +803,10 @@ export function buildWorld(quality: QualityPreset): World {
     }
     for (const f of fireGlow) {
       const fl = 0.68 + Math.sin(t * 11 + f.ph) * 0.13 + Math.sin(t * 23.7 + f.ph * 2) * 0.08;
-      f.light.intensity = (f.light.userData.k ??= f.light.intensity) * fl;
-      f.sprite.scale.setScalar((f.light.userData.k ?? 1) * 0.28 * fl);
-      (f.sprite.material as THREE.SpriteMaterial).opacity = 0.55 + fl * 0.35;
+      f.sprite.scale.setScalar(f.power * 2.3 * fl);
+      (f.sprite.material as THREE.SpriteMaterial).opacity = 0.58 + fl * 0.35;
+      f.halo.scale.setScalar(f.power * (7 + fl * 1.8));
+      (f.halo.material as THREE.SpriteMaterial).opacity = 0.2 + fl * 0.1;
     }
     void dt;
   });
@@ -724,11 +820,9 @@ export function buildWorld(quality: QualityPreset): World {
   {
     const road = std({ color: 0x5c5a51, roughness: 0.95 });
     addM(solid, new THREE.PlaneGeometry(700, 15), road, 0, 0.05, -268, -Math.PI / 2).receiveShadow = true;
-    const tiger = buildTank(0x5f6b53);
-    tiger.scale.setScalar(1.18);
     const lanes: [THREE.Group, number, number, number][] = [
-      [tiger, -268, 4.1, 0],
-      [buildBmp(0x6b7461), -264.5, 5.3, -150],
+      [buildTank(0x525e44, models), -268, 4.1, 0],
+      [buildBmp(0x636e55, models), -264.5, 5.3, -150],
       [buildTruck(0x65704f), -271.5, 6.2, -320],
     ];
     for (const [model, z, speed, base] of lanes) {

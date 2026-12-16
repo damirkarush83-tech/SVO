@@ -247,10 +247,14 @@ export function AboutContent() {
   return (
     <div className="dossier credits">
       <h3>Гостомель / Лесопосадка</h3>
-      <p>Одиночный тактический шутер от первого лица с двумя отдельными театрами боевых действий: аэродром Гостомель и укреплённая лесопосадка в полях. План местности, персонажи и ход операции являются художественной интерпретацией.</p>
-      <p>Сборка C, версия 2.0.0. Управление с клавиатуры и мыши.</p>
+      <p>Одиночный тактический симулятор от первого лица с двумя отдельными театрами боевых действий: аэродром Гостомель и укреплённая лесопосадка в полях. План местности, персонажи и ход операции являются художественной интерпретацией.</p>
+      <p>Сборка D, версия 2.1.0. Управление с клавиатуры и мыши. Без аркадного прицела — наведение через реальные прицельные приспособления и оптику ПГО-7В.</p>
       <h3>3D-модели и лицензии</h3>
-      <p>Автомат AK-47/AK-74M и пистолет (адаптированы): <a href="https://github.com/FelipeWASD83/ak47-3d" target="_blank" rel="noreferrer">FelipeWASD83</a> (MIT License).</p>
+      <p>Автомат AK-47/AK-74M и пистолет: <a href="https://github.com/FelipeWASD83/ak47-3d" target="_blank" rel="noreferrer">FelipeWASD83</a> (MIT License).</p>
+      <p>Основной боевой танк (Simple Tank): <b>Haider Al_Asady</b> (Sketchfab, CC-BY-4.0), текстуры оптимизированы для WebGL.</p>
+      <p>Бронеавтомобиль (Low poly Humvee): <b>SIpriv (S1Priv)</b> (Sketchfab, CC-BY-4.0).</p>
+      <p>Боец (Army Man, скелетная модель): <b>Darksider Crood</b> (Sketchfab, CC-BY-4.0).</p>
+      <p>Ангар (j type hanger): <b>ElectricLeo</b> (Sketchfab, CC-BY-4.0).</p>
       <p>Вертолёт Ми-17: <b>42manako</b> (Sketchfab, CC-BY-4.0), через <a href="https://github.com/Martin8O/Website" target="_blank" rel="noreferrer">Martin8O/Website</a>.</p>
       <p>Штурмовик Aero L-159A ALCA: <b>Yo Boy</b> (Sketchfab, CC-BY-4.0), через <a href="https://github.com/Martin8O/Website" target="_blank" rel="noreferrer">Martin8O/Website</a>.</p>
       <h3>Материалы и звук</h3>

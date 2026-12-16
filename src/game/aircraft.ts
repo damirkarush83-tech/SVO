@@ -93,14 +93,13 @@ export function buildMi8(models?: LoadedModels, armed = true): Helicopter {
     const model = cloneGltfScene(models.mi17);
     model.traverse((o) => {
       if (o instanceof THREE.Mesh) {
-        o.castShadow = true;
+        o.castShadow = false;
         o.receiveShadow = true;
         if (o.material instanceof THREE.MeshStandardMaterial) {
           const m = o.material.clone();
           if (m.name === "Body1Mtl") {
-            // Subtle darker Soviet/Russian VKS olive-slate tone
             m.color.multiplyScalar(0.84);
-            m.roughness = 0.62;
+            m.roughness = 0.6;
             m.metalness = 0.25;
           }
           o.material = m;
@@ -234,7 +233,7 @@ export interface JetRig {
   afterburner: THREE.Sprite;
 }
 
-/** Build low-altitude combat attack jet from GLB with afterburner glow */
+/** Build low-altitude combat attack jet from GLB with properly aligned nose (+Z) & afterburner glow */
 export function buildAttackJet(models?: LoadedModels): JetRig {
   const g = new THREE.Group();
   if (models?.jet) {
@@ -245,12 +244,17 @@ export function buildAttackJet(models?: LoadedModels): JetRig {
         o.receiveShadow = true;
         if (o.material instanceof THREE.MeshStandardMaterial) {
           const m = o.material.clone();
-          m.color.multiplyScalar(0.75); // darker tactical grey-green ground-attack tone
-          m.roughness = 0.52;
+          m.color.multiplyScalar(0.76);
+          m.roughness = 0.48;
+          m.metalness = 0.35;
           o.material = m;
         }
       }
     });
+    // Verified binary node coordinates of l159.glb: Nose is at -X (-4.5), Exhaust is at +X (+4.61)!
+    // Rotate +PI/2 around Y so Nose points straight +Z (forward) and Exhaust points straight -Z (rear)!
+    jet.rotation.y = pi / 2;
+    jet.updateMatrixWorld(true);
     normalizeModel(jet, 14.5, "z");
     g.add(jet);
   } else {
@@ -259,18 +263,19 @@ export function buildAttackJet(models?: LoadedModels): JetRig {
     box(g, body, [0, 0.1, 0], [11.5, 0.18, 2.8], 0.05);
     box(g, body, [0, 1.3, -4.8], [0.22, 2.8, 2.2], 0.04);
   }
+  // Outer orange afterburner + crisp inner diamond glow right behind the tail exhaust (-Z)
   const ab = new THREE.Sprite(
     new THREE.SpriteMaterial({
       map: getTextures().flash,
-      color: 0xffaa48,
+      color: 0xffa040,
       blending: THREE.AdditiveBlending,
       transparent: true,
       depthWrite: false,
       toneMapped: false,
     }),
   );
-  ab.position.set(0, 0, -7.2);
-  ab.scale.set(2.4, 2.4, 1);
+  ab.position.set(0, -0.1, -7.2);
+  ab.scale.set(2.8, 2.8, 1);
   g.add(ab);
   return { group: g, afterburner: ab };
 }
